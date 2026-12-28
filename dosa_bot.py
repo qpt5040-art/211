@@ -1,185 +1,222 @@
-"""도사 자동 이동 / 힐 / 줍기
-설치: pip install mss opencv-python numpy pydirectinput keyboard pyautogui
-준비: digits 폴더에 게임 좌표 숫자를 잘라 0.png ~ 9.png 로 저장
-실행: python dosa_bot.py pos   (마우스 위치 확인)
-      python dosa_bot.py test  (좌표 읽기만 확인, 키 입력 없음)
-      python dosa_bot.py       (시작, F12 종료)
-"""
-import sys, time, glob
-import cv2, numpy as np, mss, keyboard, pyautogui, pydirectinput
+"""좌표 찍기 + 시작/정지 창. 실행: python dosa_gui.py (dosa_bot.py와 같은 폴더)"""
+import ctypes, json, os, sys, threading
+import tkinter as tk
+from tkinter import messagebox
+try:
+    ctypes.windll.shcore.SetProcessDpiAwareness(2)  # 화면 배율에 의한 좌표 어긋남 방지
+except Exception:
+    pass
+import mss, keyboard, cv2, numpy as np
 
-# ===== 내 게임에 맞게 수정 =====
-X_BOX = {"left": 100, "top": 100, "width": 50, "height": 16}  # 좌표 X 영역
-Y_BOX = {"left": 160, "top": 100, "width": 50, "height": 16}  # 좌표 Y 영역
-HEAL_KEYS = ["1"]     # 힐 키
-BUFF_KEYS = ["2"]     # 버프 키
-PICKUP_KEY = ","      # 줍기 키
-HEAL_EVERY, BUFF_EVERY, PICKUP_EVERY = 2.0, 120.0, 1.0  # 초
+# exe면 exe가 있는 폴더, 아니면 이 파일의 폴더 (이미지를 읽기 전에 이동)
+os.chdir(os.path.dirname(os.path.abspath(sys.executable if getattr(sys, "frozen", False) else __file__)))
+import dosa_bot as B
+SAVE = "route.json"
+data = {"route": [[] for _ in range(10)], "boxes": {}}
+if os.path.exists(SAVE):
+    with open(SAVE, encoding="utf-8") as f:
+        data.update(json.load(f))
 
-GAME_BOX = {"left": 0, "top": 0, "width": 800, "height": 600}  # 몹을 찾을 게임 화면
-STOP_COUNT = 1        # 몹이 이 수 이상이면 멈춤 (많을 때만 멈추려면 3 등)
-MATCH = 0.8           # 몹 인식 기준 (못 찾으면 낮추고, 헛것을 잡으면 높이기)
-CLEAR_SECONDS = 1.0   # 몹이 이 시간 동안 안 보여야 다시 걸음
+stop = threading.Event()
+worker = None
 
-TILE = 24             # 화면에서 한 칸의 크기(픽셀). 내 게임에 맞게 수정
-ITEM_RANGE = 8        # 이 칸 수 안의 아이템만 주우러 감
+root = tk.Tk()
+root.title("도사 이동 매크로")
+root.attributes("-topmost", True)
+cave = tk.IntVar(value=1)
+status = tk.StringVar(value="F8: 현재 위치 추가 / F12: 정지")
+use_heal = tk.BooleanVar(value=False)
 
-MON_RANGE = 5         # 내 주변 이 칸 수 안의 몹만 셈
+def save():
+    with open(SAVE, "w", encoding="utf-8") as f:
+        json.dump(data, f)
 
-# 굴마다 지나갈 좌표. 마지막 점은 다음 굴 입구
-ROUTE = [
-    [(10, 20), (10, 35), (25, 35)],  # 1굴 (예시)
-    [(5, 8), (20, 8), (20, 30)],     # 2굴 (예시) ... 10굴까지 추가
-]
-# ==============================
+def refresh():
+    lst.delete(0, tk.END)
+    for i, (x, y) in enumerate(data["route"][cave.get() - 1], 1):
+        lst.insert(tk.END, f"{i}. ({x}, {y})")
 
-DIGITS = {str(i): cv2.imread(f"digits/{i}.png", 0) for i in range(10)}
+def apply_boxes():
+    for name, box in data["boxes"].items():
+        setattr(B, name, box)
 
-MONSTERS = [t for t in (cv2.imread(f, 0) for f in glob.glob("monsters/*.png")) if t is not None]
-
-def load(folder):
-    return [t for t in (cv2.imread(f, 0) for f in glob.glob(folder + "/*.png")) if t is not None]
-
-ITEMS = load("items")
-ME = load("me")   # 내 캐릭터 그림. 없으면 화면 중앙을 내 위치로 봄
-
-def find(sct, templates):
-    """찾은 그림들의 중심 픽셀 목록"""
-    img = cv2.cvtColor(np.array(sct.grab(GAME_BOX)), cv2.COLOR_BGRA2GRAY)
-    found = []
-    for t in templates:
-        h, w = t.shape
-        res = cv2.matchTemplate(img, t, cv2.TM_CCOEFF_NORMED)
-        for y, x in zip(*np.where(res >= MATCH)):
-            c = (x + w // 2, y + h // 2)
-            if all(abs(c[0] - fx) > w * 0.6 or abs(c[1] - fy) > h * 0.6 for fx, fy in found):
-                found.append(c)
-    return found
-
-def my_pixel(sct):
-    me = find(sct, ME)
-    return me[0] if me else (GAME_BOX["width"] // 2, GAME_BOX["height"] // 2)
-
-def count_monsters(sct):
-    mx, my = my_pixel(sct)
-    return sum(max(abs(x - mx), abs(y - my)) <= (MON_RANGE + 0.5) * TILE
-               for x, y in find(sct, MONSTERS))
-
-def item_tiles(sct, pos):
-    """보이는 아이템의 게임 좌표, 가까운 순"""
-    mx, my = my_pixel(sct)
-    tiles = [(pos[0] + round((x - mx) / TILE), pos[1] + round((y - my) / TILE))
-             for x, y in find(sct, ITEMS)]
-    dist = lambda p: abs(p[0] - pos[0]) + abs(p[1] - pos[1])
-    return sorted((p for p in tiles if dist(p) <= ITEM_RANGE), key=dist)
-
-def read_number(sct, box):
-    img = cv2.cvtColor(np.array(sct.grab(box)), cv2.COLOR_BGRA2GRAY)
-    found = []
-    for d, t in DIGITS.items():
-        res = cv2.matchTemplate(img, t, cv2.TM_CCOEFF_NORMED)
-        for y, x in zip(*np.where(res > 0.9)):
-            found.append((res[y, x], x, d, t.shape[1]))
-    picked = []
-    for score, x, d, w in sorted(found, reverse=True):
-        if all(abs(x - px) >= min(w, pw) * 0.7 for px, _, pw in picked):
-            picked.append((x, d, w))
-    return int("".join(d for _, d, _ in sorted(picked))) if picked else None
-
-def read_pos(sct):
-    x, y = read_number(sct, X_BOX), read_number(sct, Y_BOX)
-    return None if x is None or y is None else (x, y)
-
-def tap(key):
-    pydirectinput.press(key)
-    time.sleep(0.15)
-
-def main(test=False, stop=None):
-    missing = [k for k, v in DIGITS.items() if v is None]
-    if missing:
-        sys.exit(f"숫자 이미지가 없어요: {missing}")
-    if not MONSTERS:
-        sys.exit("monsters 폴더에 몹 이미지를 넣어 주세요")
-    seen_at = 0
-    last_dir = None
-    cave = point = stuck = 0
-    last = None
-    heal_at = buff_at = 0
-    goal = home = None   # 주우러 갈 칸, 돌아올 칸
-    goal_until = 0
-    ignore = {}          # 못 주운 칸은 잠시 무시
-    time.sleep(3)  # 게임 창 클릭할 시간
+def add_point():
+    if worker and worker.is_alive():
+        return
+    if any(v is None for v in B.DIGITS.values()):
+        return status.set("digits 폴더에 0~9 이미지가 필요해요")
+    apply_boxes()
     with mss.mss() as sct:
-        while not keyboard.is_pressed("f12") and not (stop and stop.is_set()) and cave < len(ROUTE):
-            pos = read_pos(sct)
-            if test:
-                print("좌표", pos, "몹", count_monsters(sct)); time.sleep(0.5); continue
-            now = time.time()
-            if now >= buff_at:
-                for k in BUFF_KEYS: tap(k)
-                buff_at = now + BUFF_EVERY
-            if now >= heal_at:
-                for k in HEAL_KEYS: tap(k)
-                heal_at = now + HEAL_EVERY
-            if count_monsters(sct) >= STOP_COUNT:
-                seen_at = time.time()
-            if time.time() - seen_at < CLEAR_SECONDS:  # 전투 중: 걷지 않음
-                stuck = 0
-                time.sleep(0.1); continue
-            if pos is None:
-                time.sleep(0.1); continue
+        pos = B.read_pos(sct)
+    if pos is None:
+        return status.set("좌표를 못 읽었어요. X, Y 영역을 다시 지정하세요")
+    data["route"][cave.get() - 1].append(list(pos))
+    save(); refresh()
+    status.set(f"{cave.get()}굴에 {pos} 추가")
 
-            # 마지막 점 근처에서 좌표가 크게 바뀌면 다음 굴로 이동한 것
-            final = point == len(ROUTE[cave]) - 1
-            if final and last and abs(pos[0]-last[0]) + abs(pos[1]-last[1]) > 3:
-                cave, point, stuck, last = cave + 1, 0, 0, None
-                time.sleep(1)
-                continue
+def typed():
+    try:
+        return int(ex.get()), int(ey.get())
+    except ValueError:
+        status.set("X, Y에 숫자를 입력하세요")
 
-            # 아이템 줍기: 발견 -> 이동 -> 줍기 -> 원래 자리로 복귀
-            if goal is None:
-                seen = [p for p in item_tiles(sct, pos) if ignore.get(p, 0) < now]
-                if seen:
-                    goal, goal_until = seen[0], now + 6
-                    home = home or pos
-            if goal and (pos == goal or now > goal_until):
-                if pos == goal:
-                    tap(PICKUP_KEY)
-                ignore[goal] = now + 10
-                goal = None
-                continue
-            if goal is None and home and (pos == home or now > goal_until + 6):
-                home = None
+def add_typed(event=None):
+    pos = typed()
+    if pos:
+        data["route"][cave.get() - 1].append(list(pos))
+        save(); refresh()
+        ex.delete(0, tk.END); ey.delete(0, tk.END); ex.focus()
 
-            tx, ty = goal or home or ROUTE[cave][point]
-            final = final and not (goal or home)
-            if pos == (tx, ty) and not final and not (goal or home):
-                point += 1
-                continue
+def learn_digits():
+    """입력한 좌표와 화면의 숫자를 짝지어 digits 그림 저장"""
+    pos = typed()
+    if not pos:
+        return
+    apply_boxes()
+    os.makedirs("digits", exist_ok=True)
+    with mss.mss() as sct:
+        for value, box in zip(pos, (B.X_BOX, B.Y_BOX)):
+            img = cv2.cvtColor(np.array(sct.grab(box)), cv2.COLOR_BGRA2GRAY)
+            mask = cv2.threshold(img, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)[1]
+            cols = np.concatenate(([False], mask.any(axis=0), [False]))
+            edges = np.flatnonzero(cols[1:] != cols[:-1]).reshape(-1, 2)
+            text = str(value).zfill(4)
+            if len(edges) != len(text):
+                return status.set("숫자를 못 나눴어요. 숫자 4자리만 딱 맞게 영역을 다시 지정하세요")
+            rows = np.flatnonzero(mask.any(axis=1))
+            for ch, (a, b) in zip(text, edges):
+                cut = img[max(rows[0] - 1, 0):rows[-1] + 2, max(a - 1, 0):b + 1]
+                cv2.imwrite(f"digits/{ch}.png", cut)
+                B.DIGITS[ch] = cut
+    left = [d for d, t in B.DIGITS.items() if t is None]
+    status.set(f"저장 완료. 남은 숫자: {', '.join(left) or '없음'}")
 
-            if final and pos == (tx, ty):  # 입구 앞: 들어오던 방향으로 계속 진입
-                if last_dir: tap(last_dir)
-                last = pos
-                continue
+def delete_point():
+    sel = lst.curselection()
+    if sel:
+        del data["route"][cave.get() - 1][sel[0]]
+        save(); refresh()
 
-            dx, dy = tx - pos[0], ty - pos[1]
-            moves = []
-            if dx: moves.append("right" if dx > 0 else "left")
-            if dy: moves.append("down" if dy > 0 else "up")
-            if abs(dy) > abs(dx): moves.reverse()
+def pick_box(name):
+    """화면을 드래그해서 영역 지정 (주 모니터)"""
+    top = tk.Toplevel(root)
+    top.attributes("-fullscreen", True, "-alpha", 0.3, "-topmost", True)
+    cv = tk.Canvas(top, cursor="crosshair", bg="gray", highlightthickness=0)
+    cv.pack(fill="both", expand=True)
+    start = []
+    def down(e):
+        start[:] = [e.x_root, e.y_root, e.x, e.y]
+    def drag(e):
+        cv.delete("r")
+        cv.create_rectangle(start[2], start[3], e.x, e.y, outline="red", width=2, tags="r")
+    def up(e):
+        box = {"left": min(start[0], e.x_root), "top": min(start[1], e.y_root),
+               "width": abs(e.x_root - start[0]), "height": abs(e.y_root - start[1])}
+        top.destroy()
+        if box["width"] > 3 and box["height"] > 3:
+            data["boxes"][name] = box
+            save()
+            status.set("영역을 저장했어요")
+    cv.bind("<ButtonPress-1>", down)
+    cv.bind("<B1-Motion>", drag)
+    cv.bind("<ButtonRelease-1>", up)
+    top.bind("<Escape>", lambda e: top.destroy())
 
-            stuck = stuck + 1 if pos == last else 0
-            if stuck >= 3:  # 벽이나 몹에 막히면 다른 방향 시도
-                others = [d for d in ["up", "right", "down", "left"] if d not in moves[:1]]
-                moves = [others[(stuck - 3) % len(others)]]
-            if moves:
-                tap(moves[0])
-                last_dir = moves[0]
-            last = pos
+SETTINGS = [("STOP_COUNT", "몹 몇 마리부터 정지", int, 1),
+            ("MON_RANGE", "몹 감지 범위(칸)", int, 1),
+            ("ITEM_RANGE", "아이템 줍기 범위(칸)", int, 0),
+            ("CLEAR_SECONDS", "몹 사라진 뒤 대기(초)", float, 0),
+            ("MATCH", "그림 인식 기준(0.5~1)", float, 0.5),
+            ("TILE", "한 칸 크기(픽셀)", int, 8)]
+entries = {}
+data.setdefault("settings", {})
 
-if __name__ == "__main__":
-    if "pos" in sys.argv:
-        while not keyboard.is_pressed("f12"):
-            print(pyautogui.position()); time.sleep(0.5)
-    else:
-        main(test="test" in sys.argv)
+def apply_settings():
+    for name, label, kind, low in SETTINGS:
+        try:
+            value = kind(entries[name].get())
+            if value < low or (name == "MATCH" and value > 1):
+                raise ValueError
+        except ValueError:
+            status.set(f"'{label}' 값을 확인하세요")
+            return False
+        setattr(B, name, value)
+        data["settings"][name] = value
+    save()
+    status.set("설정을 적용했어요")
+    return True
+
+def run_bot():
+    try:
+        B.main(stop=stop)
+        B.STATE = "종료됨 (정지했거나 경로 끝)"
+    except BaseException as e:
+        B.STATE = f"오류: {e!r}"
+
+def show_state():
+    if B.STATE:
+        status.set(B.STATE)
+        if not (worker and worker.is_alive()):
+            B.STATE = ""
+    root.after(300, show_state)
+
+def start():
+    global worker
+    if not apply_settings():
+        return
+    if worker and worker.is_alive():
+        return
+    route = []
+    for pts in data["route"][cave.get() - 1:]:
+        if not pts:
+            break
+        route.append([tuple(p) for p in pts])
+    if not route:
+        return messagebox.showinfo("알림", "선택한 굴에 좌표가 없어요")
+    if not B.MONSTERS or any(v is None for v in B.DIGITS.values()):
+        return messagebox.showinfo("알림", "monsters, digits 폴더 이미지를 확인하세요")
+    apply_boxes()
+    B.ROUTE = route
+    if not hasattr(start, "keys"):
+        start.keys = (B.HEAL_KEYS, B.BUFF_KEYS)
+    B.HEAL_KEYS, B.BUFF_KEYS = start.keys if use_heal.get() else ([], [])
+    stop.clear()
+    B.STATE = "3초 안에 게임 창을 클릭하세요"
+    worker = threading.Thread(target=run_bot, daemon=True)
+    worker.start()
+
+top_row = tk.Frame(root); top_row.pack(padx=8, pady=4)
+tk.Label(top_row, text="굴 번호").pack(side="left")
+tk.Spinbox(top_row, from_=1, to=10, width=4, textvariable=cave, command=refresh,
+           state="readonly").pack(side="left")
+lst = tk.Listbox(root, width=36, height=12); lst.pack(padx=8)
+row = tk.Frame(root); row.pack(pady=4)
+tk.Label(row, text="X").pack(side="left")
+ex = tk.Entry(row, width=6); ex.pack(side="left")
+tk.Label(row, text="Y").pack(side="left")
+ey = tk.Entry(row, width=6); ey.pack(side="left")
+tk.Button(row, text="직접 추가", command=add_typed).pack(side="left", padx=4)
+ey.bind("<Return>", add_typed)
+tk.Button(root, text="입력한 좌표로 숫자 배우기", command=learn_digits).pack(fill="x", padx=8)
+for text, cmd in [("현재 위치 추가 (F8)", add_point), ("선택한 좌표 삭제", delete_point),
+                  ("X좌표 영역 지정", lambda: pick_box("X_BOX")),
+                  ("Y좌표 영역 지정", lambda: pick_box("Y_BOX")),
+                  ("몹 찾을 영역 지정", lambda: pick_box("GAME_BOX"))]:
+    tk.Button(root, text=text, command=cmd).pack(fill="x", padx=8)
+box = tk.LabelFrame(root, text="설정"); box.pack(fill="x", padx=8, pady=4)
+for i, (name, label, kind, low) in enumerate(SETTINGS):
+    tk.Label(box, text=label).grid(row=i, column=0, sticky="w")
+    entries[name] = tk.Entry(box, width=6)
+    entries[name].insert(0, str(data["settings"].get(name, getattr(B, name))))
+    entries[name].grid(row=i, column=1, padx=4)
+tk.Button(box, text="설정 적용", command=apply_settings).grid(row=len(SETTINGS), column=0, columnspan=2, sticky="we")
+tk.Checkbutton(root, text="힐/버프도 사용", variable=use_heal).pack()
+tk.Button(root, text="선택한 굴부터 시작", command=start).pack(fill="x", padx=8)
+tk.Button(root, text="정지 (F12)", command=stop.set).pack(fill="x", padx=8)
+tk.Label(root, textvariable=status, wraplength=260).pack(pady=4)
+
+keyboard.add_hotkey("f8", lambda: root.after(0, add_point))
+keyboard.add_hotkey("f12", stop.set)
+refresh()
+show_state()
+root.mainloop()
