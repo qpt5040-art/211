@@ -92,11 +92,15 @@ def read_pos(sct):
     x, y = read_number(sct, X_BOX), read_number(sct, Y_BOX)
     return None if x is None or y is None else (x, y)
 
+pydirectinput.PAUSE = 0   # 기본으로 붙는 0.1초 대기 제거
+MOVE_DELAY = 0.1          # 키를 누른 뒤 쉬는 시간(초)
 STATE = ""   # 창에 보여줄 현재 상태
 
 def tap(key):
-    pydirectinput.press(key)
-    time.sleep(0.15)
+    pydirectinput.keyDown(key)
+    time.sleep(0.03)  # 게임이 입력을 알아챌 시간
+    pydirectinput.keyUp(key)
+    time.sleep(MOVE_DELAY)
 
 def main(test=False, stop=None):
     global STATE
@@ -176,9 +180,9 @@ def main(test=False, stop=None):
             if abs(dy) > abs(dx): moves.reverse()
 
             stuck = stuck + 1 if pos == last else 0
-            if stuck >= 6:  # 벽이나 몹에 막히면 다른 방향 시도
+            if stuck >= max(6, int(1.0 / MOVE_DELAY)):  # 벽이나 몹에 막히면 다른 방향 시도
                 others = [d for d in ["up", "right", "down", "left"] if d not in moves[:1]]
-                moves = [others[(stuck - 6) % len(others)]]
+                moves = [others[stuck % len(others)]]
             if moves:
                 STATE = f"현재 {pos} → 목표 {(tx, ty)}, 키 {moves[0]}"
                 tap(moves[0])

@@ -1,5 +1,5 @@
 """좌표 찍기 + 시작/정지 창. 실행: python dosa_gui.py (dosa_bot.py와 같은 폴더)"""
-import ctypes, json, os, sys, threading
+import ctypes, glob, json, os, sys, threading
 import tkinter as tk
 from tkinter import messagebox
 try:
@@ -128,7 +128,8 @@ SETTINGS = [("STOP_COUNT", "몹 몇 마리부터 정지", int, 1),
             ("CLEAR_SECONDS", "몹 사라진 뒤 대기(초)", float, 0),
             ("MATCH", "그림 인식 기준(0.5~1)", float, 0.5),
             ("TILE", "한 칸 크기(픽셀)", int, 8),
-            ("PICKUP_KEY", "줍기 키", str, "")]
+            ("PICKUP_KEY", "줍기 키", str, ""),
+            ("MOVE_DELAY", "이동 간격(초, 작을수록 빠름)", float, 0.02)]
 entries = {}
 data.setdefault("settings", {})
 
@@ -154,6 +155,35 @@ def test_read():
     with mss.mss() as sct:
         x, y = B.read_number(sct, B.X_BOX), B.read_number(sct, B.Y_BOX)
     status.set(f"읽은 값  X={x}  Y={y}")
+
+def check_match():
+    """지금 화면에서 그림별 최고 점수를 보여주고, 찾은 곳에 네모를 그림"""
+    if not apply_settings():
+        return
+    apply_boxes()
+    root.withdraw(); root.update(); root.after(500)
+    root.update()
+    with mss.mss() as sct:
+        shot = cv2.cvtColor(np.array(sct.grab(B.GAME_BOX)), cv2.COLOR_BGRA2BGR)
+    root.deiconify()
+    gray = cv2.cvtColor(shot, cv2.COLOR_BGR2GRAY)
+    lines = []
+    for path in sorted(glob.glob("monsters/*.png") + glob.glob("items/*.png") + glob.glob("me/*.png")):
+        t = cv2.imread(path, 0)
+        if t is None or t.shape[0] > gray.shape[0] or t.shape[1] > gray.shape[1]:
+            lines.append(f"{path}: 못 읽음 또는 영역보다 큼")
+            continue
+        _, score, _, (x, y) = cv2.minMaxLoc(cv2.matchTemplate(gray, t, cv2.TM_CCOEFF_NORMED))
+        h, w = t.shape
+        lines.append(f"{path}: {score:.2f}  ({w}x{h})")
+        if score >= B.MATCH:
+            cv2.rectangle(shot, (x, y), (x + w, y + h), (0, 0, 255), 2)
+            cv2.putText(shot, os.path.basename(path), (x, max(y - 4, 12)), 0, 0.5, (0, 0, 255), 1)
+    cv2.imwrite("check.png", shot)
+    with open("check.txt", "w", encoding="utf-8") as f:
+        f.write("\n".join(lines))
+    os.startfile("check.png")
+    os.startfile("check.txt")
 
 def run_bot():
     try:
@@ -207,7 +237,7 @@ ey = tk.Entry(row, width=6); ey.pack(side="left")
 tk.Button(row, text="직접 추가", command=add_typed).pack(side="left", padx=4)
 ey.bind("<Return>", add_typed)
 tk.Button(root, text="입력한 좌표로 숫자 배우기", command=learn_digits).pack(fill="x", padx=8)
-for text, cmd in [("좌표 읽기 확인", test_read), ("현재 위치 추가 (F8)", add_point), ("선택한 좌표 삭제", delete_point),
+for text, cmd in [("인식 확인", check_match), ("좌표 읽기 확인", test_read), ("현재 위치 추가 (F8)", add_point), ("선택한 좌표 삭제", delete_point),
                   ("X좌표 영역 지정", lambda: pick_box("X_BOX")),
                   ("Y좌표 영역 지정", lambda: pick_box("Y_BOX")),
                   ("몹 찾을 영역 지정", lambda: pick_box("GAME_BOX"))]:
