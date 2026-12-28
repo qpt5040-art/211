@@ -127,7 +127,8 @@ SETTINGS = [("STOP_COUNT", "몹 몇 마리부터 정지", int, 1),
             ("ITEM_RANGE", "아이템 줍기 범위(칸)", int, 0),
             ("CLEAR_SECONDS", "몹 사라진 뒤 대기(초)", float, 0),
             ("MATCH", "그림 인식 기준(0.5~1)", float, 0.5),
-            ("TILE", "한 칸 크기(픽셀)", int, 8)]
+            ("TILE", "한 칸 크기(픽셀)", int, 8),
+            ("PICKUP_KEY", "줍기 키", str, "")]
 entries = {}
 data.setdefault("settings", {})
 
@@ -135,7 +136,7 @@ def apply_settings():
     for name, label, kind, low in SETTINGS:
         try:
             value = kind(entries[name].get())
-            if value < low or (name == "MATCH" and value > 1):
+            if value == "" or value < low or (name == "MATCH" and value > 1):
                 raise ValueError
         except ValueError:
             status.set(f"'{label}' 값을 확인하세요")
@@ -145,6 +146,14 @@ def apply_settings():
     save()
     status.set("설정을 적용했어요")
     return True
+
+def test_read():
+    if any(v is None for v in B.DIGITS.values()):
+        return status.set("숫자 0~9를 먼저 모두 배우세요")
+    apply_boxes()
+    with mss.mss() as sct:
+        x, y = B.read_number(sct, B.X_BOX), B.read_number(sct, B.Y_BOX)
+    status.set(f"읽은 값  X={x}  Y={y}")
 
 def run_bot():
     try:
@@ -198,7 +207,7 @@ ey = tk.Entry(row, width=6); ey.pack(side="left")
 tk.Button(row, text="직접 추가", command=add_typed).pack(side="left", padx=4)
 ey.bind("<Return>", add_typed)
 tk.Button(root, text="입력한 좌표로 숫자 배우기", command=learn_digits).pack(fill="x", padx=8)
-for text, cmd in [("현재 위치 추가 (F8)", add_point), ("선택한 좌표 삭제", delete_point),
+for text, cmd in [("좌표 읽기 확인", test_read), ("현재 위치 추가 (F8)", add_point), ("선택한 좌표 삭제", delete_point),
                   ("X좌표 영역 지정", lambda: pick_box("X_BOX")),
                   ("Y좌표 영역 지정", lambda: pick_box("Y_BOX")),
                   ("몹 찾을 영역 지정", lambda: pick_box("GAME_BOX"))]:
