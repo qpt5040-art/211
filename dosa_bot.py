@@ -71,6 +71,37 @@ def scan(sct):
         for x, y in find(img, ITEMS)]
     return count, tiles
 
+LOADING = cv2.imread("loading.png", 0)   # "Loading map..." 글자 그림
+LOADING_MATCH = 0.7
+
+class LoadingWatcher(threading.Thread):
+    """화면 전체에서 로딩 글자를 찾음. 크기가 달라도 찾도록 여러 배율로 비교"""
+    def __init__(self):
+        super().__init__(daemon=True)
+        self.done = threading.Event()
+        self.seen_at = 0          # 마지막으로 로딩화면을 본 시각
+        self.scales = [s / 20 for s in range(5, 26)]   # 0.25 ~ 1.25배
+
+    def match(self, gray):
+        small = cv2.resize(gray, None, fx=0.5, fy=0.5, interpolation=cv2.INTER_AREA)
+        for s in self.scales:
+            t = cv2.resize(LOADING, None, fx=s / 2, fy=s / 2, interpolation=cv2.INTER_AREA)
+            if t.shape[0] > small.shape[0] or t.shape[1] > small.shape[1]:
+                continue
+            if cv2.matchTemplate(small, t, cv2.TM_CCOEFF_NORMED).max() >= LOADING_MATCH:
+                self.scales = [s]   # 한 번 찾으면 그 배율만 사용 (빨라짐)
+                return True
+        return False
+
+    def run(self):
+        if LOADING is None:
+            return
+        with mss.mss() as sct:
+            while not self.done.is_set():
+                if self.match(cv2.cvtColor(np.array(sct.grab(sct.monitors[1])), cv2.COLOR_BGRA2GRAY)):
+                    self.seen_at = time.time()
+                time.sleep(0.05)
+
 class Scanner(threading.Thread):
     """몹/아이템 인식은 느려서 따로 돌림 (이동이 기다리지 않게)"""
     def __init__(self):
@@ -161,23 +192,30 @@ def dist(a, b):
     return abs(a[0] - b[0]) + abs(a[1] - b[1])
 
 def main(stop=None):
-    scanner = Scanner()
+    scanner, watcher = Scanner(), LoadingWatcher()
     try:
-        run(stop, scanner)
+        run(stop, scanner, watcher)
     finally:
         scanner.done.set()
+        watcher.done.set()
         release()
 
-def run(stop, scanner):
+def run(stop, scanner, watcher):
     global STATE, CAVE_NOW
     cave, point = START, 0
     moved_at = time.time()
+    seen_n = None                      # 마지막으로 읽은 맵 숫자
+    exit_pos = cand = None             # 입구 근처에 있던 좌표 / 이동 확인용
+    exit_at = 0
+    changed_at = 0                     # 마지막으로 굴이 바뀐 시각
+    loading = False
     last = last_dir = goal = home = None
     heal_at = buff_at = seen_at = goal_until = 0
     ignore, failed = {}, {}
     best, best_at, watching = 999, time.time(), None
     time.sleep(3)
     scanner.start()
+    watcher.start()
     scanner.ready.wait()     # 첫 몹 확인이 끝나기 전에는 안 움직임
     best_at = time.time()
     with mss.mss() as sct:
@@ -187,9 +225,31 @@ def run(stop, scanner):
                 raise scanner.error
             count, items = scanner.result
             now = time.time()
+            # 로딩화면: 멈췄다가, 입구로 가던 중이었으면 다음 굴
+            if now - watcher.seen_at < 0.8:
+                release()
+                loading = True
+                STATE = f"{cave + 1}굴: 로딩 중"
+                continue
+            if loading:
+                loading = False
+                path = ROUTE[cave] if cave < len(ROUTE) else []
+                at_exit = path and (point >= len(path) - 1 or (last and dist(last, path[-1]) <= 3))
+                if at_exit and now - changed_at > 5:
+                    cave, point, changed_at = cave + 1, 0, now
+                    failed, ignore = {}, {}
+                last = goal = home = exit_pos = cand = None
+                moved_at = best_at = now
+                watching = None
+                continue
             # 굴 전환: 맵 이름 숫자를 배웠으면 그 숫자를 따름
             n = read_cave(sct)
-            if n and n - 1 != cave:
+            changed = n and n != seen_n      # 숫자가 바뀐 순간에만 따름
+            if n:
+                seen_n = n
+            if changed and n - 1 != cave:
+                exit_pos = cand = None
+                changed_at = now
                 cave, point, last, goal, home = n - 1, 0, None, None, None
                 failed = {}
                 release()
@@ -212,6 +272,22 @@ def run(stop, scanner):
                 for k in HEAL_KEYS: tap(k)
                 heal_at = now + HEAL_EVERY
             pos = read_pos(sct)
+            # 입구 근처에서 좌표가 크게 바뀌면 다음 굴 (맵 숫자를 못 읽어도 넘어감)
+            if pos and exit_pos and now - exit_at < 3 and now - changed_at > 5 and dist(pos, exit_pos) > 3:
+                release()
+                if cand and dist(pos, cand) <= 2:     # 두 번 확인 (잘못 읽은 좌표 방지)
+                    cave, point, last, goal, home = cave + 1, 0, None, None, None
+                    failed, ignore = {}, {}
+                    exit_pos = cand = None
+                    changed_at = now
+                    time.sleep(0.5)
+                else:
+                    cand = pos
+                    time.sleep(0.1)
+                continue
+            cand = None
+            if pos and point == len(path) - 1 and not (goal or home) and dist(pos, path[-1]) <= 2:
+                exit_pos, exit_at = pos, now
             if count >= STOP_COUNT:
                 seen_at = time.time()
             if time.time() - seen_at < CLEAR_SECONDS:
@@ -223,12 +299,6 @@ def run(stop, scanner):
                 STATE = "좌표를 못 읽어요 (X/Y 영역, 숫자 확인)"
                 release()
                 time.sleep(0.05); moved_at = best_at = time.time(); continue
-
-            # 맵 이름을 안 배운 경우: 마지막 점에서 좌표가 크게 바뀌면 다음 굴
-            if not CAVES and point == len(path) - 1 and last and dist(pos, last) > 3:
-                cave, point, last, goal, home = cave + 1, 0, None, None, None
-                release()
-                time.sleep(1); continue
 
             if goal is None:
                 seen = sorted((p for p in items
@@ -292,7 +362,7 @@ def run(stop, scanner):
                 moves = [others[int((blocked - 0.6) / 0.3) % len(others)]]
             if moves:
                 key = moves[0]
-                STATE = f"{cave + 1}굴: 현재 {pos} → 목표 {target}, 키 {key}"
+                STATE = f"{cave + 1}굴: 현재 {pos} → 목표 {target}, 키 {key}, 맵숫자 {seen_n}"
                 left = abs(dx) if key in ("left", "right") else abs(dy)
                 if left > SLOW_RANGE:
                     hold(key)
