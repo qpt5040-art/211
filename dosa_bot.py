@@ -152,22 +152,9 @@ def tap(key):
     pydirectinput.keyUp(key)
     time.sleep(MOVE_DELAY)
 
-CAVE_BOX = None       # 맵 이름 끝 숫자 영역
 START = 0             # 시작 굴 (0 = 1굴)
 CAVE_NOW = None       # 지금 걷는 굴 (창 표시용)
-STUCK_SECONDS = 4.0   # 이 시간 동안 목표에 가까워지지 않으면 막힌 것으로 봄
-CAVES = {int(n): t for n in "123456789" if (t := cv2.imread(f"caves/{n}.png", 0)) is not None}
-
-def read_cave(sct):
-    """맵 이름 끝 숫자. 확실하지 않으면 None"""
-    if not CAVE_BOX or not CAVES:
-        return None
-    img = cv2.cvtColor(np.array(sct.grab(CAVE_BOX)), cv2.COLOR_BGRA2GRAY)
-    img = cv2.copyMakeBorder(img, 4, 4, 4, 4, cv2.BORDER_REPLICATE)
-    scores = [(cv2.matchTemplate(img, t, cv2.TM_CCOEFF_NORMED).max(), n) for n, t in CAVES.items()
-              if t.shape[0] <= img.shape[0] and t.shape[1] <= img.shape[1]]
-    score, n = max(scores, default=(0, 0))
-    return n if score > 0.9 else None
+STUCK_SECONDS = 8.0   # 이 시간 동안 목표에 가까워지지 않으면 막힌 것으로 봄
 
 HELD = None       # 지금 꾹 누르고 있는 방향키
 HELD_AT = 0
@@ -188,6 +175,26 @@ def release():
         pydirectinput.keyUp(HELD)
         HELD = None
 
+STEPS = {"up": (0, -1), "right": (1, 0), "down": (0, 1), "left": (-1, 0)}
+
+def find_path(start, goal, walls, first=None):
+    """막힌 칸(walls)을 피해 가는 방향키 목록. 길이 없으면 None"""
+    order = sorted(STEPS, key=lambda k: (k != first, -((goal[0] - start[0]) * STEPS[k][0]
+                                                    + (goal[1] - start[1]) * STEPS[k][1])))
+    lo = [min(start[i], goal[i]) - 15 for i in (0, 1)]
+    hi = [max(start[i], goal[i]) + 15 for i in (0, 1)]
+    paths, queue = {start: []}, [start]
+    for p in queue:
+        if p == goal:
+            return paths[p]
+        for k in order:
+            n = (p[0] + STEPS[k][0], p[1] + STEPS[k][1])
+            if (n not in paths and (n == goal or n not in walls)
+                    and all(lo[i] <= n[i] <= hi[i] for i in (0, 1))):
+                paths[n] = paths[p] + [k]
+                queue.append(n)
+    return None
+
 def dist(a, b):
     return abs(a[0] - b[0]) + abs(a[1] - b[1])
 
@@ -204,10 +211,8 @@ def run(stop, scanner, watcher):
     global STATE, CAVE_NOW
     cave, point = START, 0
     moved_at = time.time()
-    seen_n = None                      # 마지막으로 읽은 맵 숫자
-    exit_pos = cand = None             # 입구 근처에 있던 좌표 / 이동 확인용
-    exit_at = 0
     changed_at = 0                     # 마지막으로 굴이 바뀐 시각
+    walls, wall_cave = {}, None        # 부딪혀서 알게 된 막힌 칸
     loading = False
     last = last_dir = goal = home = None
     heal_at = buff_at = seen_at = goal_until = 0
@@ -225,7 +230,7 @@ def run(stop, scanner, watcher):
                 raise scanner.error
             count, items = scanner.result
             now = time.time()
-            # 로딩화면: 멈췄다가, 입구로 가던 중이었으면 다음 굴
+            # 로딩화면이 끝나면 다음 굴
             if now - watcher.seen_at < 0.8:
                 release()
                 loading = True
@@ -233,27 +238,11 @@ def run(stop, scanner, watcher):
                 continue
             if loading:
                 loading = False
-                path = ROUTE[cave] if cave < len(ROUTE) else []
-                at_exit = path and (point >= len(path) - 1 or (last and dist(last, path[-1]) <= 3))
-                if at_exit and now - changed_at > 5:
+                if now - changed_at > 5:      # 같은 로딩을 두 번 세지 않음
                     cave, point, changed_at = cave + 1, 0, now
                     failed, ignore = {}, {}
-                last = goal = home = exit_pos = cand = None
+                last = last_dir = goal = home = watching = None
                 moved_at = best_at = now
-                watching = None
-                continue
-            # 굴 전환: 맵 이름 숫자를 배웠으면 그 숫자를 따름
-            n = read_cave(sct)
-            changed = n and n != seen_n      # 숫자가 바뀐 순간에만 따름
-            if n:
-                seen_n = n
-            if changed and n - 1 != cave:
-                exit_pos = cand = None
-                changed_at = now
-                cave, point, last, goal, home = n - 1, 0, None, None, None
-                failed = {}
-                release()
-                time.sleep(0.5)
                 continue
             CAVE_NOW = cave + 1
             if cave >= len(ROUTE) or not ROUTE[cave]:
@@ -272,22 +261,6 @@ def run(stop, scanner, watcher):
                 for k in HEAL_KEYS: tap(k)
                 heal_at = now + HEAL_EVERY
             pos = read_pos(sct)
-            # 입구 근처에서 좌표가 크게 바뀌면 다음 굴 (맵 숫자를 못 읽어도 넘어감)
-            if pos and exit_pos and now - exit_at < 3 and now - changed_at > 5 and dist(pos, exit_pos) > 3:
-                release()
-                if cand and dist(pos, cand) <= 2:     # 두 번 확인 (잘못 읽은 좌표 방지)
-                    cave, point, last, goal, home = cave + 1, 0, None, None, None
-                    failed, ignore = {}, {}
-                    exit_pos = cand = None
-                    changed_at = now
-                    time.sleep(0.5)
-                else:
-                    cand = pos
-                    time.sleep(0.1)
-                continue
-            cand = None
-            if pos and point == len(path) - 1 and not (goal or home) and dist(pos, path[-1]) <= 2:
-                exit_pos, exit_at = pos, now
             if count >= STOP_COUNT:
                 seen_at = time.time()
             if time.time() - seen_at < CLEAR_SECONDS:
@@ -347,28 +320,29 @@ def run(stop, scanner, watcher):
                 watching = None
                 continue
 
-            dx, dy = target[0] - pos[0], target[1] - pos[1]
-            moves = []
-            if dx: moves.append("right" if dx > 0 else "left")
-            if dy: moves.append("down" if dy > 0 else "up")
-            if abs(dy) > abs(dx): moves.reverse()
-            if last_dir in moves:   # 가던 방향을 먼저 끝냄 (방향 전환 줄이기)
-                moves.sort(key=lambda m: m != last_dir)
+            if wall_cave != cave:
+                walls, wall_cave, moved_at = {}, cave, now
             if pos != last:
                 moved_at = now
-            blocked = now - moved_at
-            if blocked > 0.6:       # 0.6초 넘게 제자리면 다른 방향 시도
-                others = [d for d in ["up", "right", "down", "left"] if d not in moves[:1]]
-                moves = [others[int((blocked - 0.6) / 0.3) % len(others)]]
+            elif last_dir and now - moved_at > 0.6:    # 제자리면 앞 칸을 벽으로 기억
+                step = STEPS[last_dir]
+                walls[(pos[0] + step[0], pos[1] + step[1])] = now + 30   # 30초 뒤 잊음
+                moved_at = now
+                last_dir = None
+            walls = {p: t for p, t in walls.items() if t > now}
+            moves = find_path(pos, target, walls, last_dir)
+            if moves is None:
+                walls = {}
+                moves = find_path(pos, target, walls, last_dir)
             if moves:
                 key = moves[0]
-                STATE = f"{cave + 1}굴: 현재 {pos} → 목표 {target}, 키 {key}, 맵숫자 {seen_n}"
-                left = abs(dx) if key in ("left", "right") else abs(dy)
-                if left > SLOW_RANGE:
+                kind = "아이템" if goal else "복귀" if home else f"{point + 1}번 좌표"
+                STATE = f"{cave + 1}굴: 현재 {pos} → {kind} {target}, 키 {key}"
+                run_length = next((i for i, k in enumerate(moves) if k != key), len(moves))
+                if run_length > SLOW_RANGE:
                     hold(key)
                 else:
                     release()
                     tap(key)
-                if blocked <= 0.6:
-                    last_dir = key
+                last_dir = key
             last = pos

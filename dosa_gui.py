@@ -185,21 +185,6 @@ def check_match():
     os.startfile("check.png")
     os.startfile("check.txt")
 
-def learn_cave():
-    """지금 선택한 굴 번호와 맵 이름의 끝 숫자를 짝지어 저장"""
-    apply_boxes()
-    if not B.CAVE_BOX:
-        return status.set("'굴 숫자 영역 지정'을 먼저 하세요")
-    with mss.mss() as sct:
-        img = cv2.cvtColor(np.array(sct.grab(B.CAVE_BOX)), cv2.COLOR_BGRA2GRAY)
-    mask = cv2.threshold(img, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)[1]
-    x, y, w, h = cv2.boundingRect(mask)
-    cut = img[max(y - 1, 0):y + h + 1, max(x - 1, 0):x + w + 1]
-    os.makedirs("caves", exist_ok=True)
-    cv2.imwrite(f"caves/{cave.get()}.png", cut)
-    B.CAVES[cave.get()] = cut
-    status.set(f"배운 굴 번호: {sorted(B.CAVES)}")
-
 def run_bot():
     try:
         B.main(stop=stop)
@@ -253,7 +238,7 @@ ey = tk.Entry(row, width=6); ey.pack(side="left")
 tk.Button(row, text="직접 추가", command=add_typed).pack(side="left", padx=4)
 ey.bind("<Return>", add_typed)
 tk.Button(root, text="입력한 좌표로 숫자 배우기", command=learn_digits).pack(fill="x", padx=8)
-for text, cmd in [("굴 숫자 영역 지정", lambda: pick_box("CAVE_BOX")), ("이 굴 번호 배우기", learn_cave), ("인식 확인", check_match), ("좌표 읽기 확인", test_read), ("현재 위치 추가 (F8)", add_point), ("선택한 좌표 삭제", delete_point),
+for text, cmd in [("인식 확인", check_match), ("좌표 읽기 확인", test_read), ("현재 위치 추가 (F8)", add_point), ("선택한 좌표 삭제", delete_point),
                   ("X좌표 영역 지정", lambda: pick_box("X_BOX")),
                   ("Y좌표 영역 지정", lambda: pick_box("Y_BOX")),
                   ("몹 찾을 영역 지정", lambda: pick_box("GAME_BOX"))]:
