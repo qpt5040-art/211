@@ -146,6 +146,20 @@ def apply_settings():
     status.set("설정을 적용했어요")
     return True
 
+def run_bot():
+    try:
+        B.main(stop=stop)
+        B.STATE = "종료됨 (정지했거나 경로 끝)"
+    except BaseException as e:
+        B.STATE = f"오류: {e!r}"
+
+def show_state():
+    if B.STATE:
+        status.set(B.STATE)
+        if not (worker and worker.is_alive()):
+            B.STATE = ""
+    root.after(300, show_state)
+
 def start():
     global worker
     if not apply_settings():
@@ -167,9 +181,9 @@ def start():
         start.keys = (B.HEAL_KEYS, B.BUFF_KEYS)
     B.HEAL_KEYS, B.BUFF_KEYS = start.keys if use_heal.get() else ([], [])
     stop.clear()
-    worker = threading.Thread(target=B.main, kwargs={"stop": stop}, daemon=True)
+    B.STATE = "3초 안에 게임 창을 클릭하세요"
+    worker = threading.Thread(target=run_bot, daemon=True)
     worker.start()
-    status.set("3초 안에 게임 창을 클릭하세요")
 
 top_row = tk.Frame(root); top_row.pack(padx=8, pady=4)
 tk.Label(top_row, text="굴 번호").pack(side="left")
@@ -204,4 +218,5 @@ tk.Label(root, textvariable=status, wraplength=260).pack(pady=4)
 keyboard.add_hotkey("f8", lambda: root.after(0, add_point))
 keyboard.add_hotkey("f12", stop.set)
 refresh()
+show_state()
 root.mainloop()
