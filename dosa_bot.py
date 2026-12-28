@@ -102,52 +102,74 @@ def tap(key):
     pydirectinput.keyUp(key)
     time.sleep(MOVE_DELAY)
 
-def main(test=False, stop=None):
-    global STATE
-    missing = [k for k, v in DIGITS.items() if v is None]
-    if missing:
-        sys.exit(f"숫자 이미지가 없어요: {missing}")
-    if not MONSTERS:
-        sys.exit("monsters 폴더에 몹 이미지를 넣어 주세요")
-    seen_at = 0
-    last_dir = None
-    cave = point = stuck = 0
-    last = None
-    heal_at = buff_at = 0
-    goal = home = None   # 주우러 갈 칸, 돌아올 칸
-    goal_until = 0
-    ignore = {}          # 못 주운 칸은 잠시 무시
-    time.sleep(3)  # 게임 창 클릭할 시간
+CAVE_BOX = None       # 맵 이름 끝 숫자 영역
+START = 0             # 시작 굴 (0 = 1굴)
+CAVE_NOW = None       # 지금 걷는 굴 (창 표시용)
+STUCK_SECONDS = 4.0   # 이 시간 동안 목표에 가까워지지 않으면 막힌 것으로 봄
+CAVES = {int(n): t for n in "123456789" if (t := cv2.imread(f"caves/{n}.png", 0)) is not None}
+
+def read_cave(sct):
+    """맵 이름 끝 숫자. 확실하지 않으면 None"""
+    if not CAVE_BOX or not CAVES:
+        return None
+    img = cv2.cvtColor(np.array(sct.grab(CAVE_BOX)), cv2.COLOR_BGRA2GRAY)
+    img = cv2.copyMakeBorder(img, 4, 4, 4, 4, cv2.BORDER_REPLICATE)
+    scores = [(cv2.matchTemplate(img, t, cv2.TM_CCOEFF_NORMED).max(), n) for n, t in CAVES.items()
+              if t.shape[0] <= img.shape[0] and t.shape[1] <= img.shape[1]]
+    score, n = max(scores, default=(0, 0))
+    return n if score > 0.9 else None
+
+def dist(a, b):
+    return abs(a[0] - b[0]) + abs(a[1] - b[1])
+
+def main(stop=None):
+    global STATE, CAVE_NOW
+    cave, point, stuck = START, 0, 0
+    last = last_dir = goal = home = None
+    heal_at = buff_at = seen_at = goal_until = 0
+    ignore, failed = {}, {}
+    best, best_at, watching = 999, time.time(), None
+    time.sleep(3)
+    best_at = time.time()
     with mss.mss() as sct:
-        while not keyboard.is_pressed("f12") and not (stop and stop.is_set()) and cave < len(ROUTE):
-            pos = read_pos(sct)
-            if test:
-                print("좌표", pos, "몹", count_monsters(sct)); time.sleep(0.5); continue
+        while not keyboard.is_pressed("f12") and not (stop and stop.is_set()):
             now = time.time()
+            # 굴 전환: 맵 이름 숫자를 배웠으면 그 숫자를 따름
+            n = read_cave(sct)
+            if n and n - 1 != cave:
+                cave, point, stuck, last, goal, home = n - 1, 0, 0, None, None, None
+                failed = {}
+                time.sleep(0.5)
+                continue
+            CAVE_NOW = cave + 1
+            if cave >= len(ROUTE) or not ROUTE[cave]:
+                STATE = f"{cave + 1}굴에 좌표가 없어요"
+                time.sleep(0.3); best_at = now; continue
+            path = ROUTE[cave]
+            point = min(point, len(path) - 1)
+
             if now >= buff_at:
                 for k in BUFF_KEYS: tap(k)
                 buff_at = now + BUFF_EVERY
             if now >= heal_at:
                 for k in HEAL_KEYS: tap(k)
                 heal_at = now + HEAL_EVERY
+            pos = read_pos(sct)
             if count_monsters(sct) >= STOP_COUNT:
                 seen_at = time.time()
-            if time.time() - seen_at < CLEAR_SECONDS:  # 전투 중: 걷지 않음
-                STATE = f"몹 때문에 정지 (좌표 {pos})"
-                stuck = 0
+            if time.time() - seen_at < CLEAR_SECONDS:
+                STATE = f"{cave + 1}굴: 몹 때문에 정지 (좌표 {pos})"
+                stuck, best_at = 0, time.time()
                 time.sleep(0.1); continue
             if pos is None:
                 STATE = "좌표를 못 읽어요 (X/Y 영역, 숫자 확인)"
-                time.sleep(0.1); continue
+                time.sleep(0.1); best_at = time.time(); continue
 
-            # 마지막 점 근처에서 좌표가 크게 바뀌면 다음 굴로 이동한 것
-            final = point == len(ROUTE[cave]) - 1
-            if final and last and abs(pos[0]-last[0]) + abs(pos[1]-last[1]) > 3:
-                cave, point, stuck, last = cave + 1, 0, 0, None
-                time.sleep(1)
-                continue
+            # 맵 이름을 안 배운 경우: 마지막 점에서 좌표가 크게 바뀌면 다음 굴
+            if not CAVES and point == len(path) - 1 and last and dist(pos, last) > 3:
+                cave, point, stuck, last, goal, home = cave + 1, 0, 0, None, None, None
+                time.sleep(1); continue
 
-            # 아이템 줍기: 발견 -> 이동 -> 줍기 -> 원래 자리로 복귀
             if goal is None:
                 seen = [p for p in item_tiles(sct, pos) if ignore.get(p, 0) < now]
                 if seen:
@@ -162,36 +184,47 @@ def main(test=False, stop=None):
             if goal is None and home and (pos == home or now > goal_until + 6):
                 home = None
 
-            tx, ty = goal or home or ROUTE[cave][point]
-            final = final and not (goal or home)
-            if pos == (tx, ty) and not final and not (goal or home):
-                point += 1
+            target = goal or home or path[point]
+            final = point == len(path) - 1 and not (goal or home)
+            if pos == target and not (goal or home):
+                if not final:
+                    point += 1
+                    continue
+                if last_dir: tap(last_dir)   # 입구로 계속 진입
+                last, best_at = pos, now
                 continue
 
-            if final and pos == (tx, ty):  # 입구 앞: 들어오던 방향으로 계속 진입
-                if last_dir: tap(last_dir)
-                last = pos
+            # 막힘 감지: 1번째는 가장 가까운 좌표로, 2번째는 건너뜀
+            if target != watching:
+                watching, best, best_at = target, 999, now
+            if dist(pos, target) < best:
+                best, best_at = dist(pos, target), now
+            elif now - best_at > STUCK_SECONDS:
+                if goal or home:
+                    if goal: ignore[goal] = now + 30
+                    goal = home = None
+                else:
+                    failed[point] = failed.get(point, 0) + 1
+                    others = [i for i in range(len(path)) if i != point]
+                    if failed[point] == 1 and others:
+                        point = min(others, key=lambda i: dist(pos, path[i]))
+                    else:
+                        point = min(point + 1, len(path) - 1)
+                watching, stuck = None, 0
                 continue
 
-            dx, dy = tx - pos[0], ty - pos[1]
+            dx, dy = target[0] - pos[0], target[1] - pos[1]
             moves = []
             if dx: moves.append("right" if dx > 0 else "left")
             if dy: moves.append("down" if dy > 0 else "up")
             if abs(dy) > abs(dx): moves.reverse()
-
             stuck = stuck + 1 if pos == last else 0
-            if stuck >= max(6, int(1.0 / MOVE_DELAY)):  # 벽이나 몹에 막히면 다른 방향 시도
+            if stuck >= max(6, int(1.0 / MOVE_DELAY)):
                 others = [d for d in ["up", "right", "down", "left"] if d not in moves[:1]]
                 moves = [others[stuck % len(others)]]
             if moves:
-                STATE = f"현재 {pos} → 목표 {(tx, ty)}, 키 {moves[0]}"
+                STATE = f"{cave + 1}굴: 현재 {pos} → 목표 {target}, 키 {moves[0]}"
                 tap(moves[0])
                 last_dir = moves[0]
             last = pos
 
-if __name__ == "__main__":
-    if "pos" in sys.argv:
-        while not keyboard.is_pressed("f12"):
-            print(pyautogui.position()); time.sleep(0.5)
-    else:
-        main(test="test" in sys.argv)

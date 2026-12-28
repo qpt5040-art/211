@@ -185,6 +185,21 @@ def check_match():
     os.startfile("check.png")
     os.startfile("check.txt")
 
+def learn_cave():
+    """지금 선택한 굴 번호와 맵 이름의 끝 숫자를 짝지어 저장"""
+    apply_boxes()
+    if not B.CAVE_BOX:
+        return status.set("'굴 숫자 영역 지정'을 먼저 하세요")
+    with mss.mss() as sct:
+        img = cv2.cvtColor(np.array(sct.grab(B.CAVE_BOX)), cv2.COLOR_BGRA2GRAY)
+    mask = cv2.threshold(img, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)[1]
+    x, y, w, h = cv2.boundingRect(mask)
+    cut = img[max(y - 1, 0):y + h + 1, max(x - 1, 0):x + w + 1]
+    os.makedirs("caves", exist_ok=True)
+    cv2.imwrite(f"caves/{cave.get()}.png", cut)
+    B.CAVES[cave.get()] = cut
+    status.set(f"배운 굴 번호: {sorted(B.CAVES)}")
+
 def run_bot():
     try:
         B.main(stop=stop)
@@ -193,6 +208,9 @@ def run_bot():
         B.STATE = f"오류: {e!r}"
 
 def show_state():
+    if worker and worker.is_alive() and B.CAVE_NOW and B.CAVE_NOW != cave.get() and B.CAVE_NOW <= 10:
+        cave.set(B.CAVE_NOW)
+        refresh()
     if B.STATE:
         status.set(B.STATE)
         if not (worker and worker.is_alive()):
@@ -205,17 +223,15 @@ def start():
         return
     if worker and worker.is_alive():
         return
-    route = []
-    for pts in data["route"][cave.get() - 1:]:
-        if not pts:
-            break
-        route.append([tuple(p) for p in pts])
-    if not route:
+    route = [[tuple(p) for p in pts] for pts in data["route"]]
+    if not route[cave.get() - 1]:
         return messagebox.showinfo("알림", "선택한 굴에 좌표가 없어요")
     if not B.MONSTERS or any(v is None for v in B.DIGITS.values()):
         return messagebox.showinfo("알림", "monsters, digits 폴더 이미지를 확인하세요")
     apply_boxes()
     B.ROUTE = route
+    B.START = cave.get() - 1
+    B.CAVE_NOW = None
     if not hasattr(start, "keys"):
         start.keys = (B.HEAL_KEYS, B.BUFF_KEYS)
     B.HEAL_KEYS, B.BUFF_KEYS = start.keys if use_heal.get() else ([], [])
@@ -237,7 +253,7 @@ ey = tk.Entry(row, width=6); ey.pack(side="left")
 tk.Button(row, text="직접 추가", command=add_typed).pack(side="left", padx=4)
 ey.bind("<Return>", add_typed)
 tk.Button(root, text="입력한 좌표로 숫자 배우기", command=learn_digits).pack(fill="x", padx=8)
-for text, cmd in [("인식 확인", check_match), ("좌표 읽기 확인", test_read), ("현재 위치 추가 (F8)", add_point), ("선택한 좌표 삭제", delete_point),
+for text, cmd in [("굴 숫자 영역 지정", lambda: pick_box("CAVE_BOX")), ("이 굴 번호 배우기", learn_cave), ("인식 확인", check_match), ("좌표 읽기 확인", test_read), ("현재 위치 추가 (F8)", add_point), ("선택한 좌표 삭제", delete_point),
                   ("X좌표 영역 지정", lambda: pick_box("X_BOX")),
                   ("Y좌표 영역 지정", lambda: pick_box("Y_BOX")),
                   ("몹 찾을 영역 지정", lambda: pick_box("GAME_BOX"))]:
@@ -250,12 +266,13 @@ for i, (name, label, kind, low) in enumerate(SETTINGS):
     entries[name].grid(row=i, column=1, padx=4)
 tk.Button(box, text="설정 적용", command=apply_settings).grid(row=len(SETTINGS), column=0, columnspan=2, sticky="we")
 tk.Checkbutton(root, text="힐/버프도 사용", variable=use_heal).pack()
-tk.Button(root, text="선택한 굴부터 시작", command=start).pack(fill="x", padx=8)
+tk.Button(root, text="선택한 굴부터 시작 (F9)", command=start).pack(fill="x", padx=8)
 tk.Button(root, text="정지 (F12)", command=stop.set).pack(fill="x", padx=8)
 tk.Label(root, textvariable=status, wraplength=260).pack(pady=4)
 
 keyboard.add_hotkey("f8", lambda: root.after(0, add_point))
 keyboard.add_hotkey("f12", stop.set)
+keyboard.add_hotkey("f9", lambda: root.after(0, start))
 refresh()
 show_state()
 root.mainloop()
