@@ -101,6 +101,7 @@ def locate(sct):
             [((b[0] + b[2]) / 2, (b[1] + b[3]) / 2) for b in d.get("item", [])])
 
 SKILLS = []          # [굴 번호, "키", 입장 후 초, 반복 초(0 = 한 번만)]
+ARRIVE = 3           # 마지막 좌표에서 이 칸 수 안이면 도착으로 봄
 MAX_WAIT = 8.0       # 몹 때문에 이 시간 넘게 멈춰 있으면 이동 (0 = 끔)
 ESCAPE_SECONDS = 3.0 # 그때 몹을 무시하고 걷는 시간
 
@@ -264,6 +265,7 @@ def run(stop, scanner, watcher):
     changed_at = 0                     # 마지막으로 굴이 바뀐 시각
     walls, wall_cave = {}, None        # 부딪혀서 알게 된 막힌 칸
     loading = False
+    resync = False                     # 도착 전에 화면이 바뀜 → 위치를 다시 확인
     entered, due = None, {}            # 입장한 굴, 스킬별 다음 사용 시각
     stopped_at, escape_until = None, 0
     look_at = None                     # 아이템을 보고 멈춘 시각
@@ -292,9 +294,15 @@ def run(stop, scanner, watcher):
             if loading:
                 loading = False
                 if now - changed_at > 5:      # 같은 전환을 두 번 세지 않음
-                    cave = LOOP_FROM if cave >= LOOP_TO else cave + 1
-                    point, changed_at = 0, now
-                    failed, ignore = {}, {}
+                    path = ROUTE[cave] if cave < len(ROUTE) else []
+                    # 마지막 좌표 근처에서 바뀐 경우에만 다음 굴
+                    if path and last and dist(last, path[-1]) <= ARRIVE:
+                        cave = LOOP_FROM if cave >= LOOP_TO else cave + 1
+                        point = 0
+                        failed, ignore = {}, {}
+                    else:
+                        resync = True
+                    changed_at = now
                 last = last_dir = goal = home = watching = None
                 moved_at = best_at = now
                 continue
@@ -327,6 +335,19 @@ def run(stop, scanner, watcher):
                 for k in HEAL_KEYS: tap(k)
                 heal_at = now + HEAL_EVERY
             pos = read_pos(sct)
+            if resync and pos:
+                resync = False
+                prev = LOOP_TO if cave <= LOOP_FROM else cave - 1
+                here = ROUTE[cave] if cave < len(ROUTE) else []
+                back = ROUTE[prev] if prev < len(ROUTE) else []
+                near = min((dist(pos, p) for p in here), default=999)
+                # 이전 굴 입구 앞에 있으면 실수로 되돌아간 것
+                if back and dist(pos, back[-1]) <= 4 and dist(pos, back[-1]) < near:
+                    cave, here = prev, back
+                if here:               # 가장 가까운 좌표부터 다시 끝까지
+                    point = min(range(len(here)), key=lambda i: dist(pos, here[i]))
+                failed = {}
+                continue
             if count >= STOP_COUNT:
                 seen_at = time.time()
             blocking = time.time() - seen_at < CLEAR_SECONDS and time.time() >= escape_until
@@ -395,7 +416,8 @@ def run(stop, scanner, watcher):
                     goal = home = None
                 else:
                     failed[point] = failed.get(point, 0) + 1
-                    others = [i for i in range(len(path)) if i != point]
+                    # 앞 좌표로 건너뛰지 않도록 지금 순서 주변에서만 고름
+                    others = [i for i in range(max(point - 3, 0), min(point + 1, len(path))) if i != point]
                     if failed[point] == 1 and others:
                         point = min(others, key=lambda i: dist(pos, path[i]))
                     else:
