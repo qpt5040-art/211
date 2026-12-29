@@ -166,6 +166,7 @@ SETTINGS = [("STOP_COUNT", "몹 몇 마리부터 정지", int, 1),
             ("TILE", "한 칸 크기(픽셀)", int, 8),
             ("PICKUP_KEY", "줍기 키", str, ""),
             ("MOVE_DELAY", "이동 간격(초, 작을수록 빠름)", float, 0.02),
+            ("RECHECK_SECONDS", "다음 몹 인식까지(초, 0=바로)", float, 0),
             ("MAX_WAIT", "몹 정지 최대(초, 0=끔)", float, 0),
             ("ESCAPE_SECONDS", "그 후 이동 시간(초)", float, 0.5)]
 entries = {}

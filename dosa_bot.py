@@ -101,6 +101,7 @@ def locate(sct):
             [((b[0] + b[2]) / 2, (b[1] + b[3]) / 2) for b in d.get("item", [])])
 
 SKILLS = []          # [굴 번호, "키", 입장 후 초, 반복 초(0 = 한 번만)]
+RECHECK_SECONDS = 2.0  # 몹 때문에 멈췄다가 출발한 뒤, 이 시간 동안은 다시 안 멈춤
 ARRIVE = 3           # 마지막 좌표에서 이 칸 수 안이면 도착으로 봄
 MAX_WAIT = 8.0       # 몹 때문에 이 시간 넘게 멈춰 있으면 이동 (0 = 끔)
 ESCAPE_SECONDS = 3.0 # 그때 몹을 무시하고 걷는 시간
@@ -352,6 +353,8 @@ def run(stop, scanner, watcher):
                 seen_at = time.time()
             blocking = time.time() - seen_at < CLEAR_SECONDS and time.time() >= escape_until
             if not blocking:
+                if stopped_at:         # 방금 정지가 풀림
+                    escape_until = time.time() + RECHECK_SECONDS
                 stopped_at = None
             else:
                 stopped_at = stopped_at or time.time()
