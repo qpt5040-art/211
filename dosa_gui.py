@@ -1,7 +1,7 @@
 """좌표 찍기 + 시작/정지 창. 실행: python dosa_gui.py (dosa_bot.py와 같은 폴더)"""
 import ctypes, glob, json, os, sys, threading
 import tkinter as tk
-from tkinter import messagebox
+from tkinter import messagebox, ttk
 try:
     ctypes.windll.shcore.SetProcessDpiAwareness(2)  # 화면 배율에 의한 좌표 어긋남 방지
 except Exception:
@@ -24,6 +24,8 @@ root = tk.Tk()
 root.title("도사 이동 매크로")
 root.attributes("-topmost", True)
 cave = tk.IntVar(value=1)
+loop_from = tk.IntVar(value=data.get("loop", [1, 9])[0])
+loop_to = tk.IntVar(value=data.get("loop", [1, 9])[1])
 status = tk.StringVar(value="F8: 현재 위치 추가 / F12: 정지")
 use_heal = tk.BooleanVar(value=False)
 
@@ -31,10 +33,47 @@ def save():
     with open(SAVE, "w", encoding="utf-8") as f:
         json.dump(data, f)
 
+shown = None   # 지금 강조한 (굴, 좌표 번호)
+
 def refresh():
+    global shown
+    shown = None
     lst.delete(0, tk.END)
     for i, (x, y) in enumerate(data["route"][cave.get() - 1], 1):
-        lst.insert(tk.END, f"{i}. ({x}, {y})")
+        lst.insert(tk.END, f" {i:>3}.   ({x}, {y})")
+
+def selected():
+    sel = lst.curselection()
+    return sel[0] if sel else None
+
+def select(i):
+    lst.selection_clear(0, tk.END)
+    if 0 <= i < lst.size():
+        lst.selection_set(i)
+        lst.see(i)
+
+def insert_point(pos):
+    """선택한 좌표 바로 뒤에 넣음. 선택이 없으면 맨 끝"""
+    pts = data["route"][cave.get() - 1]
+    i = selected()
+    i = len(pts) if i is None else i + 1
+    pts.insert(i, list(pos))
+    save(); refresh(); select(i)
+    status.set(f"{cave.get()}굴 {i + 1}번에 {tuple(pos)} 추가")
+
+def highlight():
+    """이동 중인 좌표를 색으로 표시하고 그 위치로 스크롤"""
+    global shown
+    now = (cave.get(), B.POINT_NOW) if worker and worker.is_alive() and B.POINT_NOW is not None else None
+    if now == shown:
+        return
+    for i in range(lst.size()):
+        lst.itemconfig(i, bg="white", fg="black")
+    if now and now[0] == B.CAVE_NOW and now[1] < lst.size():
+        lst.itemconfig(now[1], bg="#ffd54f", fg="black")
+        lst.see(min(now[1] + 3, lst.size() - 1))   # 다음 좌표도 보이게
+        lst.see(now[1])
+    shown = now
 
 def apply_boxes():
     for name, box in data["boxes"].items():
@@ -50,9 +89,7 @@ def add_point():
         pos = B.read_pos(sct)
     if pos is None:
         return status.set("좌표를 못 읽었어요. X, Y 영역을 다시 지정하세요")
-    data["route"][cave.get() - 1].append(list(pos))
-    save(); refresh()
-    status.set(f"{cave.get()}굴에 {pos} 추가")
+    insert_point(pos)
 
 def typed():
     try:
@@ -63,8 +100,7 @@ def typed():
 def add_typed(event=None):
     pos = typed()
     if pos:
-        data["route"][cave.get() - 1].append(list(pos))
-        save(); refresh()
+        insert_point(pos)
         ex.delete(0, tk.END); ey.delete(0, tk.END); ex.focus()
 
 def learn_digits():
@@ -92,10 +128,10 @@ def learn_digits():
     status.set(f"저장 완료. 남은 숫자: {', '.join(left) or '없음'}")
 
 def delete_point():
-    sel = lst.curselection()
-    if sel:
-        del data["route"][cave.get() - 1][sel[0]]
-        save(); refresh()
+    i = selected()
+    if i is not None:
+        del data["route"][cave.get() - 1][i]
+        save(); refresh(); select(min(i, lst.size() - 1))
 
 def pick_box(name):
     """화면을 드래그해서 영역 지정 (주 모니터)"""
@@ -129,7 +165,9 @@ SETTINGS = [("STOP_COUNT", "몹 몇 마리부터 정지", int, 1),
             ("MATCH", "그림 인식 기준(0.5~1)", float, 0.5),
             ("TILE", "한 칸 크기(픽셀)", int, 8),
             ("PICKUP_KEY", "줍기 키", str, ""),
-            ("MOVE_DELAY", "이동 간격(초, 작을수록 빠름)", float, 0.02)]
+            ("MOVE_DELAY", "이동 간격(초, 작을수록 빠름)", float, 0.02),
+            ("MAX_WAIT", "몹 정지 최대(초, 0=끔)", float, 0),
+            ("ESCAPE_SECONDS", "그 후 이동 시간(초)", float, 0.5)]
 entries = {}
 data.setdefault("settings", {})
 
@@ -185,20 +223,48 @@ def check_match():
     os.startfile("check.png")
     os.startfile("check.txt")
 
-def learn_cave():
-    """지금 선택한 굴 번호와 맵 이름의 끝 숫자를 짝지어 저장"""
-    apply_boxes()
-    if not B.CAVE_BOX:
-        return status.set("'굴 숫자 영역 지정'을 먼저 하세요")
-    with mss.mss() as sct:
-        img = cv2.cvtColor(np.array(sct.grab(B.CAVE_BOX)), cv2.COLOR_BGRA2GRAY)
-    mask = cv2.threshold(img, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)[1]
-    x, y, w, h = cv2.boundingRect(mask)
-    cut = img[max(y - 1, 0):y + h + 1, max(x - 1, 0):x + w + 1]
-    os.makedirs("caves", exist_ok=True)
-    cv2.imwrite(f"caves/{cave.get()}.png", cut)
-    B.CAVES[cave.get()] = cut
-    status.set(f"배운 굴 번호: {sorted(B.CAVES)}")
+data.setdefault("skills", [])
+
+def skill_window():
+    top = tk.Toplevel(root)
+    top.title("굴 스킬 설정")
+    top.attributes("-topmost", True)
+    box = tk.Listbox(top, width=48, height=10)
+    box.grid(row=0, column=0, columnspan=2, padx=8, pady=4)
+    def show():
+        box.delete(0, tk.END)
+        for c, k, after, every in data["skills"]:
+            tail = f"{every:g}초마다 반복" if every else "한 번"
+            box.insert(tk.END, f"{c}굴  [{k}]  입장 {after:g}초 뒤, {tail}")
+    inputs = []
+    for row, (label, default) in enumerate([("굴 번호", cave.get()), ("키 (예: 3, shift+z enter)", ""),
+                                            ("입장 후 몇 초", 1), ("반복 간격 초 (0=한 번)", 0)], 1):
+        tk.Label(top, text=label).grid(row=row, column=0, sticky="w", padx=8)
+        e = tk.Entry(top, width=14)
+        e.insert(0, str(default))
+        e.grid(row=row, column=1, padx=8, pady=1)
+        inputs.append(e)
+    def add():
+        try:
+            c, after, every = int(inputs[0].get()), float(inputs[2].get()), float(inputs[3].get())
+            keys = inputs[1].get().strip().lower()
+            names = keys.replace("+", " ").split()
+            if not (1 <= c <= 10 and after >= 0 and (every == 0 or every >= 0.5)) or not names:
+                raise ValueError
+            if any(n not in B.pydirectinput.KEYBOARD_MAPPING for n in names):
+                raise ValueError
+        except ValueError:
+            return messagebox.showinfo("알림", "값을 확인하세요 (반복은 0 또는 0.5초 이상)", parent=top)
+        data["skills"].append([c, keys, after, every])
+        save(); show()
+    def remove():
+        if box.curselection():
+            del data["skills"][box.curselection()[0]]
+            save(); show()
+    tk.Button(top, text="스킬 추가", command=add).grid(row=5, column=0, sticky="we", padx=8, pady=4)
+    tk.Button(top, text="선택 삭제", command=remove).grid(row=5, column=1, sticky="we", padx=8, pady=4)
+    tk.Label(top, text="바꾼 뒤에는 정지했다가 다시 시작하세요").grid(row=6, column=0, columnspan=2)
+    show()
 
 def run_bot():
     try:
@@ -215,6 +281,7 @@ def show_state():
         status.set(B.STATE)
         if not (worker and worker.is_alive()):
             B.STATE = ""
+    highlight()
     root.after(300, show_state)
 
 def start():
@@ -224,14 +291,23 @@ def start():
     if worker and worker.is_alive():
         return
     route = [[tuple(p) for p in pts] for pts in data["route"]]
-    if not route[cave.get() - 1]:
-        return messagebox.showinfo("알림", "선택한 굴에 좌표가 없어요")
-    if not B.MONSTERS or any(v is None for v in B.DIGITS.values()):
+    lo, hi = loop_from.get(), loop_to.get()
+    if lo > hi:
+        return messagebox.showinfo("알림", "반복 범위를 확인하세요")
+    empty = [i for i in range(lo, hi + 1) if not route[i - 1]]
+    if empty:
+        return messagebox.showinfo("알림", f"좌표가 없는 굴: {empty}")
+    if not lo <= cave.get() <= hi:
+        cave.set(lo); refresh()
+    data["loop"] = [lo, hi]; save()
+    B.LOOP_FROM, B.LOOP_TO = lo - 1, hi - 1
+    if not (B.MONSTERS or B.NET) or any(v is None for v in B.DIGITS.values()):
         return messagebox.showinfo("알림", "monsters, digits 폴더 이미지를 확인하세요")
     apply_boxes()
     B.ROUTE = route
+    B.SKILLS = [list(sk) for sk in data["skills"]]
     B.START = cave.get() - 1
-    B.CAVE_NOW = None
+    B.CAVE_NOW = B.POINT_NOW = None
     if not hasattr(start, "keys"):
         start.keys = (B.HEAL_KEYS, B.BUFF_KEYS)
     B.HEAL_KEYS, B.BUFF_KEYS = start.keys if use_heal.get() else ([], [])
@@ -240,35 +316,74 @@ def start():
     worker = threading.Thread(target=run_bot, daemon=True)
     worker.start()
 
-top_row = tk.Frame(root); top_row.pack(padx=8, pady=4)
-tk.Label(top_row, text="굴 번호").pack(side="left")
-tk.Spinbox(top_row, from_=1, to=10, width=4, textvariable=cave, command=refresh,
-           state="readonly").pack(side="left")
-lst = tk.Listbox(root, width=36, height=12); lst.pack(padx=8)
-row = tk.Frame(root); row.pack(pady=4)
+FONT = ("맑은 고딕", 10)
+root.option_add("*Font", FONT)
+
+def button(parent, text, cmd, **kw):
+    b = tk.Button(parent, text=text, command=cmd, **kw)
+    b.pack(fill="x", padx=6, pady=1)
+    return b
+
+tabs = ttk.Notebook(root); tabs.pack(fill="both", expand=True, padx=4, pady=4)
+route_tab, ready_tab, set_tab = (tk.Frame(tabs) for _ in range(3))
+for frame, title in ((route_tab, "  좌표  "), (ready_tab, "  준비  "), (set_tab, "  설정  ")):
+    tabs.add(frame, text=title)
+
+top_row = tk.Frame(route_tab); top_row.pack(pady=4)
+tk.Label(top_row, text="굴").pack(side="left")
+tk.Spinbox(top_row, from_=1, to=10, width=3, textvariable=cave, command=refresh,
+           state="readonly").pack(side="left", padx=(2, 12))
+tk.Label(top_row, text="반복").pack(side="left")
+for var, tail in ((loop_from, "~"), (loop_to, "")):
+    tk.Spinbox(top_row, from_=1, to=10, width=3, textvariable=var, state="readonly").pack(side="left")
+    tk.Label(top_row, text=tail).pack(side="left")
+
+area = tk.Frame(route_tab); area.pack(fill="both", expand=True, padx=6)
+bar = tk.Scrollbar(area); bar.pack(side="right", fill="y")
+lst = tk.Listbox(area, width=26, height=14, font=("Consolas", 12), activestyle="none",
+                 exportselection=False, yscrollcommand=bar.set,
+                 selectbackground="#1976d2", selectforeground="white")
+lst.pack(side="left", fill="both", expand=True)
+bar.config(command=lst.yview)
+
+tk.Label(route_tab, text="좌표를 선택하면 그 뒤에 추가돼요", fg="gray").pack()
+row = tk.Frame(route_tab); row.pack(pady=2)
 tk.Label(row, text="X").pack(side="left")
-ex = tk.Entry(row, width=6); ex.pack(side="left")
+ex = tk.Entry(row, width=5); ex.pack(side="left")
 tk.Label(row, text="Y").pack(side="left")
-ey = tk.Entry(row, width=6); ey.pack(side="left")
-tk.Button(row, text="직접 추가", command=add_typed).pack(side="left", padx=4)
+ey = tk.Entry(row, width=5); ey.pack(side="left")
+tk.Button(row, text="추가", command=add_typed).pack(side="left", padx=4)
 ey.bind("<Return>", add_typed)
-tk.Button(root, text="입력한 좌표로 숫자 배우기", command=learn_digits).pack(fill="x", padx=8)
-for text, cmd in [("굴 숫자 영역 지정", lambda: pick_box("CAVE_BOX")), ("이 굴 번호 배우기", learn_cave), ("인식 확인", check_match), ("좌표 읽기 확인", test_read), ("현재 위치 추가 (F8)", add_point), ("선택한 좌표 삭제", delete_point),
-                  ("X좌표 영역 지정", lambda: pick_box("X_BOX")),
-                  ("Y좌표 영역 지정", lambda: pick_box("Y_BOX")),
-                  ("몹 찾을 영역 지정", lambda: pick_box("GAME_BOX"))]:
-    tk.Button(root, text=text, command=cmd).pack(fill="x", padx=8)
-box = tk.LabelFrame(root, text="설정"); box.pack(fill="x", padx=8, pady=4)
+button(route_tab, "현재 위치 추가 (F8)", add_point)
+pair = tk.Frame(route_tab); pair.pack(fill="x", padx=6, pady=1)
+tk.Button(pair, text="선택 삭제", command=delete_point).pack(side="left", fill="x", expand=True)
+tk.Button(pair, text="선택 해제", command=lambda: lst.selection_clear(0, tk.END)).pack(side="left", fill="x", expand=True)
+
+for title, items in [("화면 영역", [("몹 찾을 영역 지정", lambda: pick_box("GAME_BOX")),
+                                   ("X좌표 영역 지정", lambda: pick_box("X_BOX")),
+                                   ("Y좌표 영역 지정", lambda: pick_box("Y_BOX"))]),
+                     ("확인", [("좌표 읽기 확인", test_read), ("입력한 좌표로 숫자 배우기", learn_digits),
+                              ("그림 인식 확인", check_match)])]:
+    group = tk.LabelFrame(ready_tab, text=title); group.pack(fill="x", padx=6, pady=4)
+    for text, cmd in items:
+        button(group, text, cmd)
+
+box = tk.Frame(set_tab); box.pack(padx=6, pady=6)
 for i, (name, label, kind, low) in enumerate(SETTINGS):
     tk.Label(box, text=label).grid(row=i, column=0, sticky="w")
     entries[name] = tk.Entry(box, width=6)
     entries[name].insert(0, str(data["settings"].get(name, getattr(B, name))))
-    entries[name].grid(row=i, column=1, padx=4)
-tk.Button(box, text="설정 적용", command=apply_settings).grid(row=len(SETTINGS), column=0, columnspan=2, sticky="we")
-tk.Checkbutton(root, text="힐/버프도 사용", variable=use_heal).pack()
-tk.Button(root, text="선택한 굴부터 시작 (F9)", command=start).pack(fill="x", padx=8)
-tk.Button(root, text="정지 (F12)", command=stop.set).pack(fill="x", padx=8)
-tk.Label(root, textvariable=status, wraplength=260).pack(pady=4)
+    entries[name].grid(row=i, column=1, padx=4, pady=1)
+button(set_tab, "설정 적용", apply_settings)
+tk.Checkbutton(set_tab, text="힐/버프도 사용", variable=use_heal).pack()
+button(set_tab, "굴 스킬 설정", skill_window)
+
+run_row = tk.Frame(root); run_row.pack(fill="x", padx=8)
+tk.Button(run_row, text="▶ 시작 (F9)", command=start, bg="#2e7d32", fg="white",
+          height=2).pack(side="left", fill="x", expand=True)
+tk.Button(run_row, text="■ 정지 (F12)", command=stop.set, bg="#c62828", fg="white",
+          height=2).pack(side="left", fill="x", expand=True)
+tk.Label(root, textvariable=status, wraplength=270, height=3).pack(pady=2)
 
 keyboard.add_hotkey("f8", lambda: root.after(0, add_point))
 keyboard.add_hotkey("f12", stop.set)

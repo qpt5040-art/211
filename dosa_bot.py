@@ -5,7 +5,7 @@
       python dosa_bot.py test  (좌표 읽기만 확인, 키 입력 없음)
       python dosa_bot.py       (시작, F12 종료)
 """
-import sys, time, glob
+import sys, time, glob, threading, os
 import cv2, numpy as np, mss, keyboard, pyautogui, pydirectinput
 
 # ===== 내 게임에 맞게 수정 =====
@@ -43,9 +43,11 @@ def load(folder):
 ITEMS = load("items")
 ME = load("me")   # 내 캐릭터 그림. 없으면 화면 중앙을 내 위치로 봄
 
-def find(sct, templates):
+def grab_game(sct):
+    return cv2.cvtColor(np.array(sct.grab(GAME_BOX)), cv2.COLOR_BGRA2GRAY)
+
+def find(img, templates):
     """찾은 그림들의 중심 픽셀 목록"""
-    img = cv2.cvtColor(np.array(sct.grab(GAME_BOX)), cv2.COLOR_BGRA2GRAY)
     found = []
     for t in templates:
         h, w = t.shape
@@ -56,22 +58,125 @@ def find(sct, templates):
                 found.append(c)
     return found
 
-def my_pixel(sct):
-    me = find(sct, ME)
-    return me[0] if me else (GAME_BOX["width"] // 2, GAME_BOX["height"] // 2)
+LOOP_FROM, LOOP_TO = 0, 8   # 반복할 굴 범위 (0 = 1굴, 8 = 9굴)
 
-def count_monsters(sct):
-    mx, my = my_pixel(sct)
-    return sum(max(abs(x - mx), abs(y - my)) <= (MON_RANGE + 0.5) * TILE
-               for x, y in find(sct, MONSTERS))
+# ----- YOLO (model.onnx 가 있으면 그림 비교 대신 사용) -----
+YOLO_CONF, YOLO_SIZE = 0.5, 640
+NET, NAMES = None, []
+if os.path.exists("model.onnx") and os.path.exists("model.txt"):
+    NET = cv2.dnn.readNetFromONNX(np.fromfile("model.onnx", np.uint8))
+    with open("model.txt", encoding="utf-8") as f:
+        NAMES = f.read().split()
 
-def item_tiles(sct, pos):
-    """보이는 아이템의 게임 좌표, 가까운 순"""
-    mx, my = my_pixel(sct)
-    tiles = [(pos[0] + round((x - mx) / TILE), pos[1] + round((y - my) / TILE))
-             for x, y in find(sct, ITEMS)]
-    dist = lambda p: abs(p[0] - pos[0]) + abs(p[1] - pos[1])
-    return sorted((p for p in tiles if dist(p) <= ITEM_RANGE), key=dist)
+def detect(bgr):
+    """{이름: [(x1, y1, x2, y2), ...]}"""
+    h, w = bgr.shape[:2]
+    r = YOLO_SIZE / max(h, w)
+    canvas = np.full((YOLO_SIZE, YOLO_SIZE, 3), 114, np.uint8)
+    small = cv2.resize(bgr, (round(w * r), round(h * r)))
+    canvas[:small.shape[0], :small.shape[1]] = small
+    NET.setInput(cv2.dnn.blobFromImage(canvas, 1 / 255, swapRB=True))
+    out = NET.forward()[0].T                       # (후보 수, 4 + 종류 수)
+    scores, ids = out[:, 4:].max(1), out[:, 4:].argmax(1)
+    out, ids, scores = out[scores >= YOLO_CONF], ids[scores >= YOLO_CONF], scores[scores >= YOLO_CONF]
+    boxes = [[(x - bw / 2) / r, (y - bh / 2) / r, bw / r, bh / r] for x, y, bw, bh in out[:, :4].tolist()]
+    result = {n: [] for n in NAMES}
+    if boxes:
+        for i in np.array(cv2.dnn.NMSBoxes(boxes, scores.tolist(), YOLO_CONF, 0.45)).flatten():
+            x, y, bw, bh = boxes[i]
+            result[NAMES[ids[i]]].append((x, y, x + bw, y + bh))
+    return result
+
+def locate(sct):
+    """(내 위치, 몹 위치들, 아이템 위치들) 화면 픽셀"""
+    center = (GAME_BOX["width"] // 2, GAME_BOX["height"] // 2)
+    if NET is None:
+        img = grab_game(sct)
+        me = find(img, ME)
+        return me[0] if me else center, find(img, MONSTERS), find(img, ITEMS)
+    d = detect(cv2.cvtColor(np.array(sct.grab(GAME_BOX)), cv2.COLOR_BGRA2BGR))
+    foot = lambda b: ((b[0] + b[2]) / 2, b[3] - TILE / 2)   # 캐릭터는 발 위치 기준
+    me = [foot(b) for b in d.get("me", [])]
+    return (me[0] if me else center, [foot(b) for b in d.get("monster", [])],
+            [((b[0] + b[2]) / 2, (b[1] + b[3]) / 2) for b in d.get("item", [])])
+
+SKILLS = []          # [굴 번호, "키", 입장 후 초, 반복 초(0 = 한 번만)]
+MAX_WAIT = 8.0       # 몹 때문에 이 시간 넘게 멈춰 있으면 이동 (0 = 끔)
+ESCAPE_SECONDS = 3.0 # 그때 몹을 무시하고 걷는 시간
+
+def cast(keys):
+    """'z', 'shift+z', 'shift+z enter' 처럼 공백은 차례대로, +는 함께 누름"""
+    for combo in keys.split():
+        parts = combo.split("+")
+        for k in parts:
+            pydirectinput.keyDown(k)
+            time.sleep(0.03)
+        for k in reversed(parts):
+            pydirectinput.keyUp(k)
+        time.sleep(0.15)
+
+POINT_NOW = None     # 지금 향하는 좌표 번호 (창 표시용, 0부터)
+
+def scan(sct):
+    """한 번 캡처해서 (몹 수, 보이는 아이템의 게임 좌표)를 돌려줌"""
+    pos = read_pos(sct)
+    (mx, my), monsters, items = locate(sct)
+    count = sum(max(abs(x - mx), abs(y - my)) <= (MON_RANGE + 0.5) * TILE for x, y in monsters)
+    tiles = [] if pos is None else [
+        (pos[0] + round((x - mx) / TILE), pos[1] + round((y - my) / TILE)) for x, y in items]
+    return count, tiles
+
+LOADING = cv2.imread("loading.png", 0)   # "Loading map..." 글자 그림
+LOADING_MATCH = 0.7
+
+class LoadingWatcher(threading.Thread):
+    """화면 전체에서 로딩 글자를 찾음. 크기가 달라도 찾도록 여러 배율로 비교"""
+    def __init__(self):
+        super().__init__(daemon=True)
+        self.done = threading.Event()
+        self.seen_at = 0          # 마지막으로 로딩화면을 본 시각
+        self.scales = [s / 20 for s in range(5, 26)]   # 0.25 ~ 1.25배
+
+    def match(self, gray):
+        small = cv2.resize(gray, None, fx=0.5, fy=0.5, interpolation=cv2.INTER_AREA)
+        for s in self.scales:
+            t = cv2.resize(LOADING, None, fx=s / 2, fy=s / 2, interpolation=cv2.INTER_AREA)
+            if t.shape[0] > small.shape[0] or t.shape[1] > small.shape[1]:
+                continue
+            if cv2.matchTemplate(small, t, cv2.TM_CCOEFF_NORMED).max() >= LOADING_MATCH:
+                self.scales = [s]   # 한 번 찾으면 그 배율만 사용 (빨라짐)
+                return True
+        return False
+
+    def run(self):
+        if LOADING is None:
+            return
+        with mss.mss() as sct:
+            while not self.done.is_set():
+                if self.match(cv2.cvtColor(np.array(sct.grab(sct.monitors[1])), cv2.COLOR_BGRA2GRAY)):
+                    self.seen_at = time.time()
+                time.sleep(0.05)
+
+class Scanner(threading.Thread):
+    """몹/아이템 인식은 느려서 따로 돌림 (이동이 기다리지 않게)"""
+    def __init__(self):
+        super().__init__(daemon=True)
+        self.done = threading.Event()
+        self.ready = threading.Event()
+        self.result = (0, [], 0)
+        self.error = None
+
+    def run(self):
+        try:
+            with mss.mss() as sct:
+                while not self.done.is_set():
+                    started = time.time()
+                    self.result = (*scan(sct), started)
+                    self.ready.set()
+                    time.sleep(0.01)
+        except Exception as e:
+            self.error = e
+            self.ready.set()
 
 def read_number(sct, box):
     img = cv2.cvtColor(np.array(sct.grab(box)), cv2.COLOR_BGRA2GRAY)
@@ -93,7 +198,8 @@ def read_pos(sct):
     return None if x is None or y is None else (x, y)
 
 pydirectinput.PAUSE = 0   # 기본으로 붙는 0.1초 대기 제거
-MOVE_DELAY = 0.1          # 키를 누른 뒤 쉬는 시간(초)
+MOVE_DELAY = 0.1          # 키를 톡 누른 뒤 쉬는 시간(초). 목표 근처에서 사용
+SLOW_RANGE = 2            # 남은 거리가 이 칸 수 이하면 톡톡, 더 멀면 꾹 누름
 STATE = ""   # 창에 보여줄 현재 상태
 
 def tap(key):
@@ -102,80 +208,168 @@ def tap(key):
     pydirectinput.keyUp(key)
     time.sleep(MOVE_DELAY)
 
-CAVE_BOX = None       # 맵 이름 끝 숫자 영역
 START = 0             # 시작 굴 (0 = 1굴)
 CAVE_NOW = None       # 지금 걷는 굴 (창 표시용)
-STUCK_SECONDS = 4.0   # 이 시간 동안 목표에 가까워지지 않으면 막힌 것으로 봄
-CAVES = {int(n): t for n in "123456789" if (t := cv2.imread(f"caves/{n}.png", 0)) is not None}
+STUCK_SECONDS = 8.0   # 이 시간 동안 목표에 가까워지지 않으면 막힌 것으로 봄
 
-def read_cave(sct):
-    """맵 이름 끝 숫자. 확실하지 않으면 None"""
-    if not CAVE_BOX or not CAVES:
-        return None
-    img = cv2.cvtColor(np.array(sct.grab(CAVE_BOX)), cv2.COLOR_BGRA2GRAY)
-    img = cv2.copyMakeBorder(img, 4, 4, 4, 4, cv2.BORDER_REPLICATE)
-    scores = [(cv2.matchTemplate(img, t, cv2.TM_CCOEFF_NORMED).max(), n) for n, t in CAVES.items()
-              if t.shape[0] <= img.shape[0] and t.shape[1] <= img.shape[1]]
-    score, n = max(scores, default=(0, 0))
-    return n if score > 0.9 else None
+HELD = None       # 지금 꾹 누르고 있는 방향키
+HELD_AT = 0
+
+def hold(key):
+    """방향키를 계속 누름. 키 반복이 필요한 게임을 위해 주기적으로 다시 보냄"""
+    global HELD, HELD_AT
+    if HELD != key:
+        release()
+    elif time.time() - HELD_AT < 0.03:
+        return
+    pydirectinput.keyDown(key)
+    HELD, HELD_AT = key, time.time()
+
+def release():
+    global HELD
+    if HELD:
+        pydirectinput.keyUp(HELD)
+        HELD = None
+
+STEPS = {"up": (0, -1), "right": (1, 0), "down": (0, 1), "left": (-1, 0)}
+
+def find_path(start, goal, walls, first=None):
+    """막힌 칸(walls)을 피해 가는 방향키 목록. 길이 없으면 None"""
+    order = sorted(STEPS, key=lambda k: (k != first, -((goal[0] - start[0]) * STEPS[k][0]
+                                                    + (goal[1] - start[1]) * STEPS[k][1])))
+    lo = [min(start[i], goal[i]) - 15 for i in (0, 1)]
+    hi = [max(start[i], goal[i]) + 15 for i in (0, 1)]
+    paths, queue = {start: []}, [start]
+    for p in queue:
+        if p == goal:
+            return paths[p]
+        for k in order:
+            n = (p[0] + STEPS[k][0], p[1] + STEPS[k][1])
+            if (n not in paths and (n == goal or n not in walls)
+                    and all(lo[i] <= n[i] <= hi[i] for i in (0, 1))):
+                paths[n] = paths[p] + [k]
+                queue.append(n)
+    return None
 
 def dist(a, b):
     return abs(a[0] - b[0]) + abs(a[1] - b[1])
 
 def main(stop=None):
-    global STATE, CAVE_NOW
-    cave, point, stuck = START, 0, 0
+    scanner, watcher = Scanner(), LoadingWatcher()
+    try:
+        run(stop, scanner, watcher)
+    finally:
+        scanner.done.set()
+        watcher.done.set()
+        release()
+
+def run(stop, scanner, watcher):
+    global STATE, CAVE_NOW, POINT_NOW
+    cave, point = START, 0
+    moved_at = time.time()
+    changed_at = 0                     # 마지막으로 굴이 바뀐 시각
+    walls, wall_cave = {}, None        # 부딪혀서 알게 된 막힌 칸
+    loading = False
+    entered, due = None, {}            # 입장한 굴, 스킬별 다음 사용 시각
+    stopped_at, escape_until = None, 0
+    look_at = None                     # 아이템을 보고 멈춘 시각
     last = last_dir = goal = home = None
     heal_at = buff_at = seen_at = goal_until = 0
     ignore, failed = {}, {}
     best, best_at, watching = 999, time.time(), None
     time.sleep(3)
+    scanner.start()
+    watcher.start()
+    scanner.ready.wait()     # 첫 몹 확인이 끝나기 전에는 안 움직임
     best_at = time.time()
     with mss.mss() as sct:
         while not keyboard.is_pressed("f12") and not (stop and stop.is_set()):
+            time.sleep(0.01)
+            if scanner.error:
+                raise scanner.error
+            count, items, scanned_at = scanner.result
             now = time.time()
-            # 굴 전환: 맵 이름 숫자를 배웠으면 그 숫자를 따름
-            n = read_cave(sct)
-            if n and n - 1 != cave:
-                cave, point, stuck, last, goal, home = n - 1, 0, 0, None, None, None
-                failed = {}
-                time.sleep(0.5)
+            # 로딩화면이 끝나면 다음 굴
+            if now - watcher.seen_at < 0.8:
+                release()
+                loading = True
+                STATE = f"{cave + 1}굴: 로딩 중"
+                continue
+            if loading:
+                loading = False
+                if now - changed_at > 5:      # 같은 로딩을 두 번 세지 않음
+                    cave = LOOP_FROM if cave >= LOOP_TO else cave + 1
+                    point, changed_at = 0, now
+                    failed, ignore = {}, {}
+                last = last_dir = goal = home = watching = None
+                moved_at = best_at = now
                 continue
             CAVE_NOW = cave + 1
+            if entered != cave:        # 새 굴에 들어옴
+                entered, stopped_at, escape_until = cave, None, 0
+                due = {i: now + sk[2] for i, sk in enumerate(SKILLS) if sk[0] == cave + 1}
+            for i, t in list(due.items()):
+                if now >= t:
+                    _, keys, _, every = SKILLS[i]
+                    release()
+                    cast(keys)
+                    if every > 0:
+                        due[i] = time.time() + every
+                    else:
+                        del due[i]
             if cave >= len(ROUTE) or not ROUTE[cave]:
                 STATE = f"{cave + 1}굴에 좌표가 없어요"
+                release()
                 time.sleep(0.3); best_at = now; continue
             path = ROUTE[cave]
             point = min(point, len(path) - 1)
 
             if now >= buff_at:
+                release()
                 for k in BUFF_KEYS: tap(k)
                 buff_at = now + BUFF_EVERY
-            if now >= heal_at:
+            if now >= heal_at and HEAL_KEYS:
+                release()
                 for k in HEAL_KEYS: tap(k)
                 heal_at = now + HEAL_EVERY
             pos = read_pos(sct)
-            if count_monsters(sct) >= STOP_COUNT:
+            if count >= STOP_COUNT:
                 seen_at = time.time()
-            if time.time() - seen_at < CLEAR_SECONDS:
+            blocking = time.time() - seen_at < CLEAR_SECONDS and time.time() >= escape_until
+            if not blocking:
+                stopped_at = None
+            else:
+                stopped_at = stopped_at or time.time()
+                if MAX_WAIT > 0 and time.time() - stopped_at > MAX_WAIT:
+                    escape_until, stopped_at, blocking = time.time() + ESCAPE_SECONDS, None, False
+            if blocking:
                 STATE = f"{cave + 1}굴: 몹 때문에 정지 (좌표 {pos})"
-                stuck, best_at = 0, time.time()
-                time.sleep(0.1); continue
+                release()
+                moved_at = best_at = time.time()
+                continue
             if pos is None:
                 STATE = "좌표를 못 읽어요 (X/Y 영역, 숫자 확인)"
-                time.sleep(0.1); best_at = time.time(); continue
-
-            # 맵 이름을 안 배운 경우: 마지막 점에서 좌표가 크게 바뀌면 다음 굴
-            if not CAVES and point == len(path) - 1 and last and dist(pos, last) > 3:
-                cave, point, stuck, last, goal, home = cave + 1, 0, 0, None, None, None
-                time.sleep(1); continue
+                release()
+                time.sleep(0.05); moved_at = best_at = time.time(); continue
 
             if goal is None:
-                seen = [p for p in item_tiles(sct, pos) if ignore.get(p, 0) < now]
-                if seen:
+                seen = sorted((p for p in items
+                               if ignore.get(p, 0) < now and dist(p, pos) <= ITEM_RANGE),
+                              key=lambda p: dist(p, pos))
+                if not seen:
+                    look_at = None
+                else:
+                    # 걷는 중의 위치는 부정확하므로, 멈춘 뒤 새로 확인한 위치로 감
+                    look_at = look_at or now
+                    if scanned_at < look_at + 0.2:
+                        release()
+                        moved_at = best_at = now
+                        continue
+                    look_at = None
                     goal, goal_until = seen[0], now + 6
                     home = home or pos
             if goal and (pos == goal or now > goal_until):
+                release()
                 if pos == goal:
                     tap(PICKUP_KEY)
                 ignore[goal] = now + 10
@@ -185,11 +379,13 @@ def main(stop=None):
                 home = None
 
             target = goal or home or path[point]
+            POINT_NOW = point
             final = point == len(path) - 1 and not (goal or home)
             if pos == target and not (goal or home):
                 if not final:
                     point += 1
                     continue
+                release()
                 if last_dir: tap(last_dir)   # 입구로 계속 진입
                 last, best_at = pos, now
                 continue
@@ -210,21 +406,32 @@ def main(stop=None):
                         point = min(others, key=lambda i: dist(pos, path[i]))
                     else:
                         point = min(point + 1, len(path) - 1)
-                watching, stuck = None, 0
+                watching = None
                 continue
 
-            dx, dy = target[0] - pos[0], target[1] - pos[1]
-            moves = []
-            if dx: moves.append("right" if dx > 0 else "left")
-            if dy: moves.append("down" if dy > 0 else "up")
-            if abs(dy) > abs(dx): moves.reverse()
-            stuck = stuck + 1 if pos == last else 0
-            if stuck >= max(6, int(1.0 / MOVE_DELAY)):
-                others = [d for d in ["up", "right", "down", "left"] if d not in moves[:1]]
-                moves = [others[stuck % len(others)]]
+            if wall_cave != cave:
+                walls, wall_cave, moved_at = {}, cave, now
+            if pos != last:
+                moved_at = now
+            elif last_dir and now - moved_at > 0.6:    # 제자리면 앞 칸을 벽으로 기억
+                step = STEPS[last_dir]
+                walls[(pos[0] + step[0], pos[1] + step[1])] = now + 30   # 30초 뒤 잊음
+                moved_at = now
+                last_dir = None
+            walls = {p: t for p, t in walls.items() if t > now}
+            moves = find_path(pos, target, walls, last_dir)
+            if moves is None:
+                walls = {}
+                moves = find_path(pos, target, walls, last_dir)
             if moves:
-                STATE = f"{cave + 1}굴: 현재 {pos} → 목표 {target}, 키 {moves[0]}"
-                tap(moves[0])
-                last_dir = moves[0]
+                key = moves[0]
+                kind = "아이템" if goal else "복귀" if home else f"{point + 1}번 좌표"
+                STATE = f"{cave + 1}굴: 현재 {pos} → {kind} {target}, 키 {key}"
+                run_length = next((i for i, k in enumerate(moves) if k != key), len(moves))
+                if run_length > SLOW_RANGE:
+                    hold(key)
+                else:
+                    release()
+                    tap(key)
+                last_dir = key
             last = pos
-
