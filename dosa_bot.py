@@ -126,36 +126,30 @@ def scan(sct):
         (pos[0] + round((x - mx) / TILE), pos[1] + round((y - my) / TILE)) for x, y in items]
     return count, tiles
 
-LOADING = cv2.imread("loading.png", 0)   # "Loading map..." 글자 그림
-LOADING_MATCH = 0.7
+DARK_LEVEL = 16      # 이 밝기보다 어두우면 검은 점
+DARK_RATIO = 0.95    # 검은 점이 이 비율 이상이면 검은 화면
+
+def is_black(gray):
+    return float((gray < DARK_LEVEL).mean()) >= DARK_RATIO
 
 class LoadingWatcher(threading.Thread):
-    """화면 전체에서 로딩 글자를 찾음. 크기가 달라도 찾도록 여러 배율로 비교"""
+    """굴을 넘어갈 때 나오는 검은 화면을 감시"""
     def __init__(self):
         super().__init__(daemon=True)
         self.done = threading.Event()
-        self.seen_at = 0          # 마지막으로 로딩화면을 본 시각
-        self.scales = [s / 20 for s in range(5, 26)]   # 0.25 ~ 1.25배
-
-    def match(self, gray):
-        small = cv2.resize(gray, None, fx=0.5, fy=0.5, interpolation=cv2.INTER_AREA)
-        for s in self.scales:
-            t = cv2.resize(LOADING, None, fx=s / 2, fy=s / 2, interpolation=cv2.INTER_AREA)
-            if t.shape[0] > small.shape[0] or t.shape[1] > small.shape[1]:
-                continue
-            if cv2.matchTemplate(small, t, cv2.TM_CCOEFF_NORMED).max() >= LOADING_MATCH:
-                self.scales = [s]   # 한 번 찾으면 그 배율만 사용 (빨라짐)
-                return True
-        return False
+        self.seen_at = 0          # 마지막으로 검은 화면을 본 시각
 
     def run(self):
-        if LOADING is None:
-            return
+        # 몹 찾을 영역의 왼쪽 위~가운데만 봄 (오른쪽, 아래의 UI 는 제외)
+        box = {"left": GAME_BOX["left"] + GAME_BOX["width"] // 10,
+               "top": GAME_BOX["top"] + GAME_BOX["height"] // 10,
+               "width": GAME_BOX["width"] * 55 // 100,
+               "height": GAME_BOX["height"] * 55 // 100}
         with mss.mss() as sct:
             while not self.done.is_set():
-                if self.match(cv2.cvtColor(np.array(sct.grab(sct.monitors[1])), cv2.COLOR_BGRA2GRAY)):
+                if is_black(cv2.cvtColor(np.array(sct.grab(box)), cv2.COLOR_BGRA2GRAY)):
                     self.seen_at = time.time()
-                time.sleep(0.05)
+                time.sleep(0.02)
 
 class Scanner(threading.Thread):
     """몹/아이템 인식은 느려서 따로 돌림 (이동이 기다리지 않게)"""
@@ -289,15 +283,15 @@ def run(stop, scanner, watcher):
                 raise scanner.error
             count, items, scanned_at = scanner.result
             now = time.time()
-            # 로딩화면이 끝나면 다음 굴
+            # 검은 화면이 끝나면 다음 굴
             if now - watcher.seen_at < 0.8:
                 release()
                 loading = True
-                STATE = f"{cave + 1}굴: 로딩 중"
+                STATE = f"{cave + 1}굴: 화면 전환 중"
                 continue
             if loading:
                 loading = False
-                if now - changed_at > 5:      # 같은 로딩을 두 번 세지 않음
+                if now - changed_at > 5:      # 같은 전환을 두 번 세지 않음
                     cave = LOOP_FROM if cave >= LOOP_TO else cave + 1
                     point, changed_at = 0, now
                     failed, ignore = {}, {}
