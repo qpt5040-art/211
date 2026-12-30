@@ -87,46 +87,94 @@ def detect(bgr):
             result[NAMES[ids[i]]].append((x, y, x + bw, y + bh))
     return result
 
-def locate(sct):
-    """(내 위치, 몹 위치들, 아이템 위치들) 화면 픽셀"""
-    center = (GAME_BOX["width"] // 2, GAME_BOX["height"] // 2)
-    if NET is None:
-        img = grab_game(sct)
-        me = find(img, ME)
-        return me[0] if me else center, find(img, MONSTERS), find(img, ITEMS)
-    d = detect(cv2.cvtColor(np.array(sct.grab(GAME_BOX)), cv2.COLOR_BGRA2BGR))
-    foot = lambda b: ((b[0] + b[2]) / 2, b[3] - TILE / 2)   # 캐릭터는 발 위치 기준
-    me = [foot(b) for b in d.get("me", [])]
-    return (me[0] if me else center, [foot(b) for b in d.get("monster", [])],
-            [((b[0] + b[2]) / 2, (b[1] + b[3]) / 2) for b in d.get("item", [])])
+ITEM_MATCH = 0.85             # 아이템 그림 인식 기준
+MAP_W, MAP_H = 0.74, 0.78     # 영역(게임 화면 전체) 중 지도 부분. 소지품 목록은 제외
 
-SKILLS = []          # [굴 번호, "키", 입장 후 초, 반복 초(0 = 한 번만)]
+def locate(sct):
+    """(내 위치 또는 None, 몹 위치들, 흑백 화면)"""
+    bgr = cv2.cvtColor(np.array(sct.grab(GAME_BOX)), cv2.COLOR_BGRA2BGR)
+    gray = cv2.cvtColor(bgr, cv2.COLOR_BGR2GRAY)
+    if NET is None:
+        me = find(gray, ME)
+        return me[0] if me else None, find(gray, MONSTERS), gray
+    d = detect(bgr)
+    me = [((b[0] + b[2]) / 2, b[3] - TILE / 6) for b in d.get("me", [])]
+    monsters = [((b[0] + b[2]) / 2, b[3] - TILE / 2) for b in d.get("monster", [])]
+    return me[0] if me else None, monsters, gray
+
+def find_items(gray):
+    part = gray[:int(gray.shape[0] * MAP_H), :int(gray.shape[1] * MAP_W)]
+    found = []
+    for t in ITEMS:
+        h, w = t.shape
+        res = cv2.matchTemplate(part, t, cv2.TM_CCOEFF_NORMED)
+        for y, x in zip(*np.where(res >= ITEM_MATCH)):
+            c = (x + w // 2, y + h // 2)
+            if all(abs(c[0] - a) > w * 0.6 or abs(c[1] - b) > h * 0.6 for a, b in found):
+                found.append(c)
+    return found
+
+def scan(sct):
+    """(몹 수, 보이는 아이템의 게임 좌표)"""
+    pos = read_pos(sct)
+    me, monsters, gray = locate(sct)
+    mx, my = me or (GAME_BOX["width"] // 2, GAME_BOX["height"] // 2)
+    count = sum(max(abs(x - mx), abs(y - my)) <= (MON_RANGE + 0.5) * TILE for x, y in monsters)
+    if pos is None or me is None:      # 내 위치를 모르면 줍기는 건너뜀
+        return count, []
+    return count, [(pos[0] + round((x - mx) / TILE), pos[1] + round((y - my) / TILE))
+                   for x, y in find_items(gray)]
+
+POINT_NOW = None     # 지금 향하는 좌표 번호 (창 표시용, 0부터)
+
+SKILLS = []          # [굴, "키 순서", 입장 후 초, 반복 초, 키 간격, 누르는 시간, 횟수]
 RECHECK_SECONDS = 2.0  # 몹 때문에 멈췄다가 출발한 뒤, 이 시간 동안은 다시 안 멈춤
 ARRIVE = 3           # 마지막 좌표에서 이 칸 수 안이면 도착으로 봄
 MAX_WAIT = 8.0       # 몹 때문에 이 시간 넘게 멈춰 있으면 이동 (0 = 끔)
 ESCAPE_SECONDS = 3.0 # 그때 몹을 무시하고 걷는 시간
 
-def cast(keys):
-    """'z', 'shift+z', 'shift+z enter' 처럼 공백은 차례대로, +는 함께 누름"""
-    for combo in keys.split():
-        parts = combo.split("+")
-        for k in parts:
-            pydirectinput.keyDown(k)
-            time.sleep(0.03)
-        for k in reversed(parts):
+STOP = None          # 정지 신호 (창에서 누른 정지)
+REPEAT_CAVES = False # True 면 마지막 굴 뒤에 첫 굴부터 다시
+FINISHED = False
+
+def stopped():
+    return keyboard.is_pressed("f12") or bool(STOP and STOP.is_set())
+
+def wait(seconds):
+    end = time.time() + seconds
+    while time.time() < end and not stopped():
+        time.sleep(0.01)
+
+def cast(keys, gap=0.15, hold_time=0.05, count=1):
+    """q w e+r  : 차례로 누름, + 는 앞 키를 누른 채 뒤 키
+    down:e ... up:e : 여러 키를 누르는 동안 계속 누름,  @0.5 : 0.5초 대기"""
+    held = []
+    try:
+        for token in keys.split() * count:
+            if stopped():
+                break
+            if token.startswith("@"):
+                wait(float(token[1:]))
+                continue
+            if token.startswith("down:"):
+                pydirectinput.keyDown(token[5:])
+                held.append(token[5:])
+            elif token.startswith("up:"):
+                pydirectinput.keyUp(token[3:])
+                if token[3:] in held:
+                    held.remove(token[3:])
+            else:
+                parts = token.split("+")
+                for k in parts:
+                    pydirectinput.keyDown(k)
+                    wait(0.03)
+                wait(hold_time)
+                for k in reversed(parts):
+                    pydirectinput.keyUp(k)
+            wait(gap)
+    finally:
+        for k in reversed(held):    # 눌린 채 남지 않게
             pydirectinput.keyUp(k)
-        time.sleep(0.15)
-
-POINT_NOW = None     # 지금 향하는 좌표 번호 (창 표시용, 0부터)
-
-def scan(sct):
-    """한 번 캡처해서 (몹 수, 보이는 아이템의 게임 좌표)를 돌려줌"""
-    pos = read_pos(sct)
-    (mx, my), monsters, items = locate(sct)
-    count = sum(max(abs(x - mx), abs(y - my)) <= (MON_RANGE + 0.5) * TILE for x, y in monsters)
-    tiles = [] if pos is None else [
-        (pos[0] + round((x - mx) / TILE), pos[1] + round((y - my) / TILE)) for x, y in items]
-    return count, tiles
 
 DARK_LEVEL = 16      # 이 밝기보다 어두우면 검은 점
 DARK_RATIO = 0.95    # 검은 점이 이 비율 이상이면 검은 화면
@@ -260,6 +308,8 @@ def main(stop=None):
         release()
 
 def run(stop, scanner, watcher):
+    global STOP, FINISHED
+    STOP, FINISHED = stop, False
     global STATE, CAVE_NOW, POINT_NOW
     cave, point = START, 0
     moved_at = time.time()
@@ -298,6 +348,9 @@ def run(stop, scanner, watcher):
                     path = ROUTE[cave] if cave < len(ROUTE) else []
                     # 마지막 좌표 근처에서 바뀐 경우에만 다음 굴
                     if path and last and dist(last, path[-1]) <= ARRIVE:
+                        if cave >= LOOP_TO and not REPEAT_CAVES:
+                            FINISHED = True
+                            return          # 마지막 굴 끝 → 마을, 정지
                         cave = LOOP_FROM if cave >= LOOP_TO else cave + 1
                         point = 0
                         failed, ignore = {}, {}
@@ -313,9 +366,9 @@ def run(stop, scanner, watcher):
                 due = {i: now + sk[2] for i, sk in enumerate(SKILLS) if sk[0] == cave + 1}
             for i, t in list(due.items()):
                 if now >= t:
-                    _, keys, _, every = SKILLS[i]
+                    _, keys, _, every = SKILLS[i][:4]
                     release()
-                    cast(keys)
+                    cast(keys, *SKILLS[i][4:7])
                     if every > 0:
                         due[i] = time.time() + every
                     else:
@@ -376,8 +429,7 @@ def run(stop, scanner, watcher):
                               key=lambda p: dist(p, pos))
                 if not seen:
                     look_at = None
-                else:
-                    # 걷는 중의 위치는 부정확하므로, 멈춘 뒤 새로 확인한 위치로 감
+                else:                  # 멈춘 뒤 다시 확인한 위치로 감
                     look_at = look_at or now
                     if scanned_at < look_at + 0.2:
                         release()
@@ -390,7 +442,7 @@ def run(stop, scanner, watcher):
                 release()
                 if pos == goal:
                     tap(PICKUP_KEY)
-                ignore[goal] = now + 10
+                ignore[goal] = now + 600   # 같은 자리에 다시 가지 않음
                 goal = None
                 continue
             if goal is None and home and (pos == home or now > goal_until + 6):

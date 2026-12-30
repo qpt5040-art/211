@@ -28,6 +28,7 @@ loop_from = tk.IntVar(value=data.get("loop", [1, 9])[0])
 loop_to = tk.IntVar(value=data.get("loop", [1, 9])[1])
 status = tk.StringVar(value="F8: 현재 위치 추가 / F12: 정지")
 use_heal = tk.BooleanVar(value=False)
+repeat = tk.BooleanVar(value=False)
 
 def save():
     with open(SAVE, "w", encoding="utf-8") as f:
@@ -160,12 +161,12 @@ def pick_box(name):
 
 SETTINGS = [("STOP_COUNT", "몹 몇 마리부터 정지", int, 1),
             ("MON_RANGE", "몹 감지 범위(칸)", int, 1),
-            ("ITEM_RANGE", "아이템 줍기 범위(칸)", int, 0),
+                        ("ITEM_RANGE", "아이템 줍기 범위(칸, 0=안 주움)", int, 0),
+            ("PICKUP_KEY", "줍기 키", str, ""),
             ("CLEAR_SECONDS", "몹 사라진 뒤 대기(초)", float, 0),
             ("MATCH", "그림 인식 기준(0.5~1)", float, 0.5),
             ("TILE", "한 칸 크기(픽셀)", int, 8),
-            ("PICKUP_KEY", "줍기 키", str, ""),
-            ("MOVE_DELAY", "이동 간격(초, 작을수록 빠름)", float, 0.02),
+                        ("MOVE_DELAY", "이동 간격(초, 작을수록 빠름)", float, 0.02),
             ("RECHECK_SECONDS", "다음 몹 인식까지(초, 0=바로)", float, 0),
             ("MAX_WAIT", "몹 정지 최대(초, 0=끔)", float, 0),
             ("ESCAPE_SECONDS", "그 후 이동 시간(초)", float, 0.5)]
@@ -226,51 +227,82 @@ def check_match():
 
 data.setdefault("skills", [])
 
+def check_keys(text):
+    for t in text.split():
+        if t.startswith("@"):
+            if not 0 <= float(t[1:]) <= 60:
+                raise ValueError
+            continue
+        names = [t.split(":", 1)[1]] if t.startswith(("down:", "up:")) else t.split("+")
+        if any(n not in B.pydirectinput.KEYBOARD_MAPPING for n in names):
+            raise ValueError
+    if not text:
+        raise ValueError
+
 def skill_window():
     top = tk.Toplevel(root)
     top.title("굴 스킬 설정")
     top.attributes("-topmost", True)
-    box = tk.Listbox(top, width=48, height=10)
+    box = tk.Listbox(top, width=58, height=8, exportselection=False)
     box.grid(row=0, column=0, columnspan=2, padx=8, pady=4)
+    labels = ["굴 번호", "키 순서", "입장 후 몇 초", "반복 간격 초 (0=한 번)",
+              "키 사이 간격(초)", "누르는 시간(초)", "연속 횟수"]
+    defaults = [cave.get(), "", 1, 0, 0.15, 0.05, 1]
+    inputs = []
+    for row, (label, value) in enumerate(zip(labels, defaults), 1):
+        tk.Label(top, text=label).grid(row=row, column=0, sticky="w", padx=8)
+        e = tk.Entry(top, width=24)
+        e.insert(0, str(value))
+        e.grid(row=row, column=1, sticky="w", padx=8)
+        inputs.append(e)
     def show():
         box.delete(0, tk.END)
-        for c, k, after, every in data["skills"]:
-            tail = f"{every:g}초마다 반복" if every else "한 번"
-            box.insert(tk.END, f"{c}굴  [{k}]  입장 {after:g}초 뒤, {tail}")
-    inputs = []
-    for row, (label, default) in enumerate([("굴 번호", cave.get()), ("키 (예: 3, shift+z enter)", ""),
-                                            ("입장 후 몇 초", 1), ("반복 간격 초 (0=한 번)", 0)], 1):
-        tk.Label(top, text=label).grid(row=row, column=0, sticky="w", padx=8)
-        e = tk.Entry(top, width=14)
-        e.insert(0, str(default))
-        e.grid(row=row, column=1, padx=8, pady=1)
-        inputs.append(e)
-    def add():
+        for sk in data["skills"]:
+            c, k, after, every = sk[:4]
+            tail = f"{every:g}초마다" if every else "한 번"
+            box.insert(tk.END, f"{c}굴 [{k}] {after:g}초 뒤 {tail}")
+    def read():
         try:
-            c, after, every = int(inputs[0].get()), float(inputs[2].get()), float(inputs[3].get())
-            keys = inputs[1].get().strip().lower()
-            names = keys.replace("+", " ").split()
-            if not (1 <= c <= 10 and after >= 0 and (every == 0 or every >= 0.5)) or not names:
+            c, keys = int(inputs[0].get()), inputs[1].get().strip().lower()
+            after, every, gap, hold_time = (float(inputs[i].get()) for i in (2, 3, 4, 5))
+            count = int(inputs[6].get())
+            check_keys(keys)
+            if not (1 <= c <= 10 and after >= 0 and (every == 0 or every >= 0.5)
+                    and 0 <= gap <= 10 and 0.01 <= hold_time <= 10 and 1 <= count <= 50):
                 raise ValueError
-            if any(n not in B.pydirectinput.KEYBOARD_MAPPING for n in names):
-                raise ValueError
-        except ValueError:
-            return messagebox.showinfo("알림", "값을 확인하세요 (반복은 0 또는 0.5초 이상)", parent=top)
-        data["skills"].append([c, keys, after, every])
-        save(); show()
+        except (ValueError, IndexError):
+            messagebox.showinfo("알림", "값을 확인하세요", parent=top)
+            return None
+        return [c, keys, after, every, gap, hold_time, count]
+    def add():
+        sk = read()
+        if sk:
+            data["skills"].append(sk); save(); show()
+    def change():
+        sel, sk = box.curselection(), read()
+        if sel and sk:
+            data["skills"][sel[0]] = sk; save(); show()
     def remove():
         if box.curselection():
-            del data["skills"][box.curselection()[0]]
-            save(); show()
-    tk.Button(top, text="스킬 추가", command=add).grid(row=5, column=0, sticky="we", padx=8, pady=4)
-    tk.Button(top, text="선택 삭제", command=remove).grid(row=5, column=1, sticky="we", padx=8, pady=4)
-    tk.Label(top, text="바꾼 뒤에는 정지했다가 다시 시작하세요").grid(row=6, column=0, columnspan=2)
+            del data["skills"][box.curselection()[0]]; save(); show()
+    def load(event=None):
+        if box.curselection():
+            sk = data["skills"][box.curselection()[0]]
+            for e, value in zip(inputs, sk + defaults[len(sk):]):
+                e.delete(0, tk.END); e.insert(0, str(value))
+    box.bind("<<ListboxSelect>>", load)
+    buttons = tk.Frame(top); buttons.grid(row=8, column=0, columnspan=2, pady=4)
+    for text, cmd in (("추가", add), ("선택 수정", change), ("선택 삭제", remove)):
+        tk.Button(buttons, text=text, command=cmd, width=10).pack(side="left", padx=2)
+    tk.Label(top, justify="left", fg="gray",
+             text="q w e+r : q, w 누른 뒤 e를 누른 채 r\ndown:e r t up:e : e를 누른 채 r, t\n@0.5 : 0.5초 쉬기"
+             ).grid(row=9, column=0, columnspan=2, padx=8, pady=4)
     show()
 
 def run_bot():
     try:
         B.main(stop=stop)
-        B.STATE = "종료됨 (정지했거나 경로 끝)"
+        B.STATE = "마지막 굴까지 완료, 정지" if B.FINISHED else "종료됨 (정지했거나 경로 끝)"
     except BaseException as e:
         B.STATE = f"오류: {e!r}"
 
@@ -306,6 +338,7 @@ def start():
         return messagebox.showinfo("알림", "monsters, digits 폴더 이미지를 확인하세요")
     apply_boxes()
     B.ROUTE = route
+    B.REPEAT_CAVES = repeat.get()
     B.SKILLS = [list(sk) for sk in data["skills"]]
     B.START = cave.get() - 1
     B.CAVE_NOW = B.POINT_NOW = None
@@ -376,6 +409,7 @@ for i, (name, label, kind, low) in enumerate(SETTINGS):
     entries[name].insert(0, str(data["settings"].get(name, getattr(B, name))))
     entries[name].grid(row=i, column=1, padx=4, pady=1)
 button(set_tab, "설정 적용", apply_settings)
+tk.Checkbutton(set_tab, text="마지막 굴 뒤 처음부터 반복", variable=repeat).pack()
 tk.Checkbutton(set_tab, text="힐/버프도 사용", variable=use_heal).pack()
 button(set_tab, "굴 스킬 설정", skill_window)
 
