@@ -310,6 +310,10 @@ def show_state():
     if worker and worker.is_alive() and B.CAVE_NOW and B.CAVE_NOW != cave.get() and B.CAVE_NOW <= 10:
         cave.set(B.CAVE_NOW)
         refresh()
+    if B.FINISHED and not (worker and worker.is_alive()):   # 끝까지 돌면 첫 굴로 되돌림
+        B.FINISHED, B.CAVE_NOW = False, None
+        cave.set(loop_from.get())
+        refresh()
     if B.STATE:
         status.set(B.STATE)
         if not (worker and worker.is_alive()):
