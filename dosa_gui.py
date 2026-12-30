@@ -1,5 +1,5 @@
 """좌표 찍기 + 시작/정지 창. 실행: python dosa_gui.py (dosa_bot.py와 같은 폴더)"""
-import ctypes, glob, json, os, sys, threading
+import ctypes, glob, json, os, sys, threading, time
 import tkinter as tk
 from tkinter import messagebox, ttk
 try:
@@ -11,6 +11,7 @@ import mss, keyboard, cv2, numpy as np
 # exe면 exe가 있는 폴더, 아니면 이 파일의 폴더 (이미지를 읽기 전에 이동)
 os.chdir(os.path.dirname(os.path.abspath(sys.executable if getattr(sys, "frozen", False) else __file__)))
 import dosa_bot as B
+import dosa_enter as E
 SAVE = "route.json"
 data = {"route": [[] for _ in range(10)], "boxes": {}}
 if os.path.exists(SAVE):
@@ -168,6 +169,7 @@ SETTINGS = [("STOP_COUNT", "몹 몇 마리부터 정지", int, 1),
             ("TILE", "한 칸 크기(픽셀)", int, 8),
                         ("MOVE_DELAY", "이동 간격(초, 작을수록 빠름)", float, 0.02),
             ("RECHECK_SECONDS", "다음 몹 인식까지(초, 0=바로)", float, 0),
+            ("AUTO_START", "1굴 재입장 자동 시작(초, 0=끔)", float, 0),
             ("MAX_WAIT", "몹 정지 최대(초, 0=끔)", float, 0),
             ("ESCAPE_SECONDS", "그 후 이동 시간(초)", float, 0.5)]
 entries = {}
@@ -306,19 +308,100 @@ def run_bot():
     except BaseException as e:
         B.STATE = f"오류: {e!r}"
 
+armed, start_at = False, None   # 완료 뒤 자동 시작 대기
+
+def halt():
+    global armed, start_at
+    armed, start_at = False, None
+    stop.set()
+    set_hunt(False)
+
+def auto_start():
+    global armed, start_at
+    if not armed or B.AUTO_START <= 0 or (worker and worker.is_alive()):
+        return
+    if not B.on_first_cave():
+        start_at = None
+        return
+    start_at = start_at or time.time() + B.AUTO_START
+    status.set(f"1굴 확인, {max(start_at - time.time(), 0):.0f}초 뒤 자동 시작 (F12 취소)")
+    if time.time() >= start_at:
+        armed, start_at = False, None
+        cave.set(loop_from.get()); refresh()
+        start()
+
+hunt_stop, hunter = threading.Event(), None
+
+def hunt():
+    """빈 지역 찾아 1굴 입장 → 몹이 있으면 시작"""
+    global hunter, hunt_found
+    hunt_found = False
+    if not apply_settings():
+        return
+    apply_boxes()
+    if B.NET is None:
+        return messagebox.showinfo("알림", "model.onnx, model.txt가 필요해요")
+    E.MIN_MONSTERS = min_monsters.get()
+    E.REOPEN_KEYS = reopen.get().strip().lower()
+    E.EXIT_KEYS = leave.get().strip().lower()
+    data["hunt2"] = [E.MIN_MONSTERS, E.REOPEN_KEYS, E.EXIT_KEYS]; save()
+    hunt_stop.clear()
+    def work():
+        global hunt_found
+        try:
+            hunt_found = E.run(hunt_stop)
+        except BaseException as e:
+            B.STATE = f"오류: {e!r}"
+    hunter = threading.Thread(target=work, daemon=True)
+    hunter.start()
+
+hunt_on, hunt_found = False, False
+
+def set_hunt(on):
+    """빈 지역 찾기 켜기/끄기"""
+    global hunt_on, hunt_found, armed
+    if on and ((hunter and hunter.is_alive()) or (worker and worker.is_alive())):
+        return status.set("먼저 정지(F12)한 뒤 켜세요")
+    hunt_on, hunt_found = on, False
+    hunt_button.config(text=f"빈 지역 찾기: {'ON' if on else 'OFF'}", bg="#1565c0" if on else "#9e9e9e")
+    if on:
+        armed = False
+        hunt()
+    else:
+        hunt_stop.set()
+
+def hunt_step():
+    """켜져 있는 동안: 찾으면 시작, 실패하거나 중간에 멈추면 끔"""
+    global hunt_found
+    if not hunt_on or (hunter and hunter.is_alive()) or (worker and worker.is_alive()):
+        return
+    if hunt_found:
+        hunt_found = False
+        cave.set(loop_from.get()); refresh()
+        start()
+        if worker and worker.is_alive():
+            return
+    set_hunt(False)
+
 def show_state():
+    global armed
     if worker and worker.is_alive() and B.CAVE_NOW and B.CAVE_NOW != cave.get() and B.CAVE_NOW <= 10:
         cave.set(B.CAVE_NOW)
         refresh()
     if B.FINISHED and not (worker and worker.is_alive()):   # 끝까지 돌면 첫 굴로 되돌림
         B.FINISHED, B.CAVE_NOW = False, None
+        armed = not hunt_on
+        if hunt_on:          # 켜져 있으면 끝난 뒤 다시 빈 지역을 찾음
+            hunt()
         cave.set(loop_from.get())
         refresh()
     if B.STATE:
         status.set(B.STATE)
-        if not (worker and worker.is_alive()):
+        if not (worker and worker.is_alive()) and not (hunter and hunter.is_alive()):
             B.STATE = ""
     highlight()
+    hunt_step()
+    auto_start()
     root.after(300, show_state)
 
 def start():
@@ -417,15 +500,27 @@ tk.Checkbutton(set_tab, text="마지막 굴 뒤 처음부터 반복", variable=r
 tk.Checkbutton(set_tab, text="힐/버프도 사용", variable=use_heal).pack()
 button(set_tab, "굴 스킬 설정", skill_window)
 
+saved = data.get("hunt2", [3, "right right", "left left left down down"])
+min_monsters = tk.IntVar(value=saved[0])
+reopen, leave = tk.StringVar(value=saved[1]), tk.StringVar(value=saved[2])
+group = tk.LabelFrame(set_tab, text="빈 지역 찾기 (0명만 입장)"); group.pack(fill="x", padx=6, pady=4)
+for i, (label, var) in enumerate([("시작할 최소 몹 수", min_monsters), ("선택 창 여는 키", reopen),
+                                  ("마을로 나가는 키", leave)]):
+    tk.Label(group, text=label).grid(row=i, column=0, sticky="w")
+    tk.Entry(group, textvariable=var, width=18).grid(row=i, column=1, padx=4)
+
 run_row = tk.Frame(root); run_row.pack(fill="x", padx=8)
 tk.Button(run_row, text="▶ 시작 (F9)", command=start, bg="#2e7d32", fg="white",
           height=2).pack(side="left", fill="x", expand=True)
-tk.Button(run_row, text="■ 정지 (F12)", command=stop.set, bg="#c62828", fg="white",
+tk.Button(run_row, text="■ 정지 (F12)", command=halt, bg="#c62828", fg="white",
           height=2).pack(side="left", fill="x", expand=True)
+hunt_button = tk.Button(root, text="빈 지역 찾기: OFF", bg="#9e9e9e", fg="white",
+                        command=lambda: set_hunt(not hunt_on))
+hunt_button.pack(fill="x", padx=8, pady=(2, 0))
 tk.Label(root, textvariable=status, wraplength=270, height=3).pack(pady=2)
 
 keyboard.add_hotkey("f8", lambda: root.after(0, add_point))
-keyboard.add_hotkey("f12", stop.set)
+keyboard.add_hotkey("f12", lambda: (stop.set(), hunt_stop.set(), root.after(0, halt)))
 keyboard.add_hotkey("f9", lambda: root.after(0, start))
 refresh()
 show_state()
