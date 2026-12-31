@@ -27,13 +27,17 @@ TITLE = _png("iVBORw0KGgoAAAANSUhEUgAAAlgAAAAeCAAAAADVkz9YAAAgAElEQVR4AW3BS3cUh6
 WAITING = _png("iVBORw0KGgoAAAANSUhEUgAAADwAAAAeCAAAAABV8yKTAAABDElEQVQ4EaXBQY7jMBDAQPL/j+a25AibieGTq+QFeUFekBdki4sQMkIu8UVGyCJbyEfICLkJGSGLbCEfISPkJmSELLIlR8gIuQkZIYtsyREyQm5CRsgiW3KEjJCbkBGyyJYcISPkJmSELLIlR8gIuQkZIYtsyREyQm5CRsgiW3KEjJCbkBGyyJYcISPkScgiW3LEh/xILiGLbMkRH/IjZAtZZEuOkBHyI2QLWWRLjpAR8iO5hCyyJUfICHkSssiWHCEj5I/kCFlkS46QEfIkZJEtOUJGyJfkv5BFtpCPkBHyJGSRLS5CyAi5BMi3kEW2uAghI+QSyB8hi/wKGSFPQhb5FTJCnoQs8oK88A84X24fTHdMigAAAABJRU5ErkJggg==")     # 상태 글자 "대기"
 
 def is_dead(sct):
-    """체력바에 빨간색이 거의 없으면 사망"""
+    """체력바에 빨간색이 없고 체력 숫자가 0 한 글자면 사망"""
     m = sct.monitors[1]
     box = HP_BOX or {"left": m["left"] + int(m["width"] * 0.881), "top": m["top"] + int(m["height"] * 0.843),
                      "width": int(m["width"] * 0.101), "height": int(m["height"] * 0.020)}
     img = np.array(sct.grab(box))[:, :, :3].astype(int)
     blue, green, red = img[..., 0], img[..., 1], img[..., 2]
-    return ((red > 150) & (green < 110) & (blue < 90)).mean() < 0.005
+    if ((red > 150) & (green < 110) & (blue < 90)).mean() >= 0.005:
+        return False
+    # 부활 직후처럼 체력이 적으면 빨간 막대가 안 보이므로 숫자 폭도 확인
+    xs = np.nonzero(img.min(axis=2) > 130)[1]
+    return bool(xs.size) and xs.max() - xs.min() < img.shape[1] * 0.06
 
 def step(name, note):
     B.STATE = f"부활: {note}"
