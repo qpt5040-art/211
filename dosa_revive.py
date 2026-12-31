@@ -5,8 +5,10 @@ import dosa_bot as B
 import dosa_enter as E
 
 # 이름, 설명, 기본값 (창의 '부활' 탭에서 바꿈)
-FIELDS = [("wrist", "손목 매크로 켜기/끄기 키", "f5"),
+FIELDS = [("wrist_on", "손목 매크로 켜기 키", "f5"),
+          ("wrist_off", "손목 매크로 끄기 키", "f6"),
           ("move", "비영사천문 이동", "1 @0.5 1 enter"),
+          ("arrive", "마을 도착 대기(초)", "3"),
           ("revive", "부활", "f enter"),
           ("party", "동행자 창", "f1"),
           ("summon", "선택 후 소환", "enter @0.8 enter"),
@@ -104,11 +106,15 @@ def run(stop):
     B.STOP = stop
     time.sleep(1)
     with mss.mss() as sct:
-        step("wrist", "손목 매크로 끄기")
+        step("wrist_off", "손목 매크로 끄기")
+        step("move", "이동")          # 이동은 한 번만
+        B.wait(float(CFG["arrive"]))
         for _ in range(3):
-            step("move", "이동")
-            step("revive", "부활하기")
-            if not is_dead(sct) or B.stopped():
+            if B.stopped():
+                break
+            step("revive", "부활하기")     # 실패하면 부활 키만 다시
+            B.wait(2)
+            if not is_dead(sct):
                 break
         if B.stopped() or is_dead(sct):
             B.STATE = "부활에 실패해서 멈춥니다"
@@ -121,7 +127,7 @@ def run(stop):
         lock_target()
         if B.stopped():
             return False
-        step("wrist", "손목 매크로 켜기")
+        step("wrist_on", "손목 매크로 켜기")
         if not walk(sct):
             B.STATE = "부활: 좌표까지 못 가서 멈춥니다"
             return False

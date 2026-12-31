@@ -435,7 +435,7 @@ def start_revive():
             text = v.get().strip().lower()
             if k == "goal":
                 int(text.split()[0]), int(text.split()[1])
-            elif k == "gap":
+            elif k in ("gap", "arrive"):
                 float(text)
             elif text not in ("f5",):
                 check_keys(text)
