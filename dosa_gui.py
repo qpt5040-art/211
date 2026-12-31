@@ -406,6 +406,25 @@ def save_revive():
     data["revive"]["on"] = use_revive.get()
     save()
 
+def test_lock():
+    """대상 고정 키만 눌러 보기"""
+    global reviver, rev_ok
+    if reviver and reviver.is_alive():
+        return
+    text = rev_vars["lock"].get().strip().lower()
+    try:
+        check_keys(text)
+    except ValueError:
+        return messagebox.showinfo("알림", "대상 고정 키를 확인하세요")
+    R.CFG["lock"] = text
+    save_revive()
+    stop.set()
+    set_hunt(False)
+    rev_stop.clear()
+    rev_ok = False
+    reviver = threading.Thread(target=R.test_lock, args=(rev_stop,), daemon=True)
+    reviver.start()
+
 def start_revive():
     """사냥을 멈추고 부활 순서 실행"""
     global reviver, rev_ok
@@ -596,6 +615,7 @@ for i, (key, label, _) in enumerate(R.FIELDS):
     tk.Entry(grid, textvariable=rev_vars[key], width=16).grid(row=i, column=1, padx=4, pady=1)
 button(rev_tab, "부활 설정 저장", save_revive)
 button(rev_tab, "체력바 영역 지정", lambda: pick_box("HP_BOX"))
+button(rev_tab, "대상 고정만 시험", test_lock)
 button(rev_tab, "부활 순서 지금 시험", start_revive)
 
 run_row = tk.Frame(root); run_row.pack(fill="x", padx=8)

@@ -11,6 +11,7 @@ FIELDS = [("wrist", "손목 매크로 켜기/끄기 키", "f5"),
           ("party", "동행자 창", "f1"),
           ("summon", "선택 후 소환", "enter @0.8 enter"),
           ("close", "창 닫기", "esc"),
+          ("lock", "대상 고정 키", "tab up tab"),
           ("goal", "부활 후 갈 좌표 X Y", "148 73"),
           ("gap", "단계 사이 대기(초)", "1.5")]
 CFG = {k: d for k, _, d in FIELDS}
@@ -30,16 +31,6 @@ def is_dead(sct):
     img = np.array(sct.grab(box))[:, :, :3].astype(int)
     blue, green, red = img[..., 0], img[..., 1], img[..., 2]
     return ((red > 150) & (green < 110) & (blue < 90)).mean() < 0.005
-
-def red_target(sct):
-    """대상 고정(빨간 칸)이 지도에 있는지"""
-    img = np.array(sct.grab(sct.monitors[1]))[:, :, :3].astype(int)
-    h, w = img.shape[:2]
-    part = img[:int(h * B.MAP_H), :int(w * B.MAP_W)]
-    m = (np.abs(part - np.array([85, 85, 255])).max(2) < 30).astype(np.uint8)
-    # 칸의 긴 세로줄 두 개 (화면 안의 빨간 안내선은 화면 끝까지 이어져 제외)
-    n, _, stats, _ = cv2.connectedComponentsWithStats(m)
-    return any(90 < s[3] < 250 and 70 < s[2] < 200 for s in stats[1:n])
 
 def step(name, note):
     B.STATE = f"부활: {note}"
@@ -74,15 +65,19 @@ def summon(sct):
     step("close", "창 닫기")
     return True
 
-def lock_target(sct):
-    for arrow in ("up", "down", "left", "right"):
-        B.STATE = f"부활: 대상 고정 ({arrow})"
-        B.cast("tab " + arrow + " tab", 0.5, 0.08)
-        B.wait(0.8)
-        if red_target(sct) or B.stopped():
-            return True
-        B.cast("esc")
-    return False
+def lock_target():
+    """설정한 키를 한 번만 눌러 대상 고정 (자동 재시도/ESC 없음)"""
+    B.STATE = f"부활: 대상 고정 ({CFG['lock']})"
+    B.cast(CFG["lock"], 0.5, 0.08)
+    B.wait(float(CFG["gap"]))
+
+def test_lock(stop):
+    B.STOP = stop
+    B.STATE = "3초 안에 게임 창을 클릭하세요"
+    B.wait(3)
+    if not B.stopped():
+        lock_target()
+        B.STATE = "대상 고정 시험 끝: 빨간 칸 위치를 확인하세요"
 
 def walk(sct):
     """지정 좌표까지 한 칸씩 이동"""
@@ -123,13 +118,7 @@ def run(stop):
                 break
             B.STATE = "부활: 소환 다시 시도 대기"
             B.wait(10)
-        for _ in range(3):
-            if lock_target(sct):
-                break
-            B.wait(8)
-        else:
-            B.STATE = "부활: 대상 고정에 실패해서 멈춥니다"
-            return False
+        lock_target()
         if B.stopped():
             return False
         step("wrist", "손목 매크로 켜기")
