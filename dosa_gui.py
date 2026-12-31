@@ -435,6 +435,9 @@ def start_revive():
             text = v.get().strip().lower()
             if k == "goal":
                 int(text.split()[0]), int(text.split()[1])
+            elif k == "off_count":
+                if not 1 <= int(text) <= 10:
+                    raise ValueError
             elif k in ("gap", "arrive"):
                 float(text)
             elif text not in ("f5",):
