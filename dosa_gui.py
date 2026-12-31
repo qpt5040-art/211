@@ -425,6 +425,21 @@ def test_lock():
     reviver = threading.Thread(target=R.test_lock, args=(rev_stop,), daemon=True)
     reviver.start()
 
+def check_dead():
+    """지금 화면의 사망 판정과 사용 중인 체력바 영역 보여 주기"""
+    R.HP_BOX = data["boxes"].get("HP_BOX")
+    with mss.mss() as sct:
+        dead = R.is_dead(sct)
+    messagebox.showinfo("사망 판정", f"판정: {'사망' if dead else '생존'}\n"
+                        f"영역: {R.HP_BOX or '기본값'}\n"
+                        f"자동 부활 체크: {'켜짐' if use_revive.get() else '꺼짐'}")
+
+def reset_hp_box():
+    data["boxes"].pop("HP_BOX", None)
+    R.HP_BOX = None
+    save()
+    status.set("체력바 영역을 기본값으로 되돌렸어요")
+
 def start_revive():
     """사냥을 멈추고 부활 순서 실행"""
     global reviver, rev_ok
@@ -618,6 +633,8 @@ for i, (key, label, _) in enumerate(R.FIELDS):
     tk.Entry(grid, textvariable=rev_vars[key], width=16).grid(row=i, column=1, padx=4, pady=1)
 button(rev_tab, "부활 설정 저장", save_revive)
 button(rev_tab, "체력바 영역 지정", lambda: pick_box("HP_BOX"))
+button(rev_tab, "체력바 영역 기본값으로", reset_hp_box)
+button(rev_tab, "사망 판정 확인", check_dead)
 button(rev_tab, "대상 고정만 시험", test_lock)
 button(rev_tab, "부활 순서 지금 시험", start_revive)
 
