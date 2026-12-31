@@ -236,7 +236,8 @@ def check_keys(text):
                 raise ValueError
             continue
         names = [t.split(":", 1)[1]] if t.startswith(("down:", "up:")) else t.split("+")
-        if any(n not in B.pydirectinput.KEYBOARD_MAPPING for n in names):
+        if any(n not in B.pydirectinput.KEYBOARD_MAPPING or n in ("f8", "f9", "f10", "f12")
+               for n in names):
             raise ValueError
     if not text:
         raise ValueError
@@ -248,8 +249,12 @@ def skill_window():
     box = tk.Listbox(top, width=58, height=8, exportselection=False)
     box.grid(row=0, column=0, columnspan=2, padx=8, pady=4)
     labels = ["굴 번호", "키 순서", "입장 후 몇 초", "반복 간격 초 (0=한 번)",
-              "키 사이 간격(초)", "누르는 시간(초)", "연속 횟수"]
-    defaults = [cave.get(), "", 1, 0, 0.15, 0.05, 1]
+              "키 사이 간격(초)", "누르는 시간(초)", "연속 횟수",
+              "좌표 X (비우면 시간 기준)", "좌표 Y"]
+    defaults = [cave.get(), "", 1, 0, 0.15, 0.05, 1, "", ""]
+    sel = lst.curselection()     # 좌표 목록에서 고른 좌표가 있으면 채워 줌
+    if sel:
+        defaults[7:] = data["route"][cave.get() - 1][sel[0]]
     inputs = []
     for row, (label, value) in enumerate(zip(labels, defaults), 1):
         tk.Label(top, text=label).grid(row=row, column=0, sticky="w", padx=8)
@@ -262,20 +267,23 @@ def skill_window():
         for sk in data["skills"]:
             c, k, after, every = sk[:4]
             tail = f"{every:g}초마다" if every else "한 번"
-            box.insert(tk.END, f"{c}굴 [{k}] {after:g}초 뒤 {tail}")
+            where = f"({sk[7]}, {sk[8]}) 도착 " if len(sk) >= 9 and sk[7] >= 0 else "입장 "
+            box.insert(tk.END, f"{c}굴 [{k}] {where}{after:g}초 뒤 {tail}")
     def read():
         try:
             c, keys = int(inputs[0].get()), inputs[1].get().strip().lower()
             after, every, gap, hold_time = (float(inputs[i].get()) for i in (2, 3, 4, 5))
             count = int(inputs[6].get())
             check_keys(keys)
+            xy = [inputs[7].get().strip(), inputs[8].get().strip()]
+            x, y = (int(xy[0]), int(xy[1])) if any(xy) else (-1, -1)
             if not (1 <= c <= 10 and after >= 0 and (every == 0 or every >= 0.5)
                     and 0 <= gap <= 10 and 0.01 <= hold_time <= 10 and 1 <= count <= 50):
                 raise ValueError
         except (ValueError, IndexError):
             messagebox.showinfo("알림", "값을 확인하세요", parent=top)
             return None
-        return [c, keys, after, every, gap, hold_time, count]
+        return [c, keys, after, every, gap, hold_time, count, x, y]
     def add():
         sk = read()
         if sk:
@@ -290,15 +298,17 @@ def skill_window():
     def load(event=None):
         if box.curselection():
             sk = data["skills"][box.curselection()[0]]
-            for e, value in zip(inputs, sk + defaults[len(sk):]):
+            values = sk + [1, 0.15, 0.05, 1][len(sk) - 3:] if len(sk) < 7 else sk[:7]
+            values += sk[7:9] if len(sk) >= 9 and sk[7] >= 0 else ["", ""]
+            for e, value in zip(inputs, values):
                 e.delete(0, tk.END); e.insert(0, str(value))
     box.bind("<<ListboxSelect>>", load)
-    buttons = tk.Frame(top); buttons.grid(row=8, column=0, columnspan=2, pady=4)
+    buttons = tk.Frame(top); buttons.grid(row=10, column=0, columnspan=2, pady=4)
     for text, cmd in (("추가", add), ("선택 수정", change), ("선택 삭제", remove)):
         tk.Button(buttons, text=text, command=cmd, width=10).pack(side="left", padx=2)
     tk.Label(top, justify="left", fg="gray",
              text="q w e+r : q, w 누른 뒤 e를 누른 채 r\ndown:e r t up:e : e를 누른 채 r, t\n@0.5 : 0.5초 쉬기"
-             ).grid(row=9, column=0, columnspan=2, padx=8, pady=4)
+             ).grid(row=11, column=0, columnspan=2, padx=8, pady=4)
     show()
 
 def run_bot():
@@ -363,7 +373,7 @@ def set_hunt(on):
     if on and ((hunter and hunter.is_alive()) or (worker and worker.is_alive())):
         return status.set("먼저 정지(F12)한 뒤 켜세요")
     hunt_on, hunt_found = on, False
-    hunt_button.config(text=f"빈 지역 찾기: {'ON' if on else 'OFF'}", bg="#1565c0" if on else "#9e9e9e")
+    hunt_button.config(text=f"빈 지역 찾기: {'ON' if on else 'OFF'} (F10)", bg="#1565c0" if on else "#9e9e9e")
     if on:
         armed = False
         hunt()
@@ -514,13 +524,14 @@ tk.Button(run_row, text="▶ 시작 (F9)", command=start, bg="#2e7d32", fg="whit
           height=2).pack(side="left", fill="x", expand=True)
 tk.Button(run_row, text="■ 정지 (F12)", command=halt, bg="#c62828", fg="white",
           height=2).pack(side="left", fill="x", expand=True)
-hunt_button = tk.Button(root, text="빈 지역 찾기: OFF", bg="#9e9e9e", fg="white",
+hunt_button = tk.Button(root, text="빈 지역 찾기: OFF (F10)", bg="#9e9e9e", fg="white",
                         command=lambda: set_hunt(not hunt_on))
 hunt_button.pack(fill="x", padx=8, pady=(2, 0))
 tk.Label(root, textvariable=status, wraplength=270, height=3).pack(pady=2)
 
 keyboard.add_hotkey("f8", lambda: root.after(0, add_point))
 keyboard.add_hotkey("f12", lambda: (stop.set(), hunt_stop.set(), root.after(0, halt)))
+keyboard.add_hotkey("f10", lambda: root.after(0, lambda: set_hunt(not hunt_on)))
 keyboard.add_hotkey("f9", lambda: root.after(0, start))
 refresh()
 show_state()

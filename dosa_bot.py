@@ -139,6 +139,8 @@ def on_first_cave():
 def locate(sct):
     """(내 위치 또는 None, 몹 위치들, 흑백 화면)"""
     bgr = cv2.cvtColor(np.array(sct.grab(GAME_BOX)), cv2.COLOR_BGRA2BGR)
+    global POS_AFTER
+    POS_AFTER = read_pos(sct)          # 캡처 직후 좌표
     gray = cv2.cvtColor(bgr, cv2.COLOR_BGR2GRAY)
     me = find_me(bgr)
     if NET is None:
@@ -164,10 +166,13 @@ def scan(sct):
     me, monsters, gray = locate(sct)
     mx, my = me or (GAME_BOX["width"] // 2, GAME_BOX["height"] // 2)
     count = sum(max(abs(x - mx), abs(y - my)) <= (MON_RANGE + 0.5) * TILE for x, y in monsters)
-    if pos is None or me is None:      # 내 위치를 모르면 줍기는 건너뜀
+    if pos is None or me is None or pos != POS_AFTER:  # 위치가 불확실하면 건너뜀
         return count, []
     return count, [(pos[0] + round((x - mx) / TILE), pos[1] + round((y - my) / TILE))
                    for x, y in find_items(gray)]
+
+ITEM_MEMORY = 60     # 한 번 본 아이템 위치를 기억하는 시간(초)
+POS_AFTER = None
 
 POINT_NOW = None     # 지금 향하는 좌표 번호 (창 표시용, 0부터)
 
@@ -363,7 +368,8 @@ def run(stop, scanner, watcher):
     resync = False                     # 도착 전에 화면이 바뀜 → 위치를 다시 확인
     entered, due = None, {}            # 입장한 굴, 스킬별 다음 사용 시각
     stopped_at, escape_until = None, 0
-    look_at = None                     # 아이템을 보고 멈춘 시각
+    spots, spot_cave, last_scan = {}, None, 0   # 기억한 아이템: 좌표 -> [본 횟수, 마지막 시각]
+    fired = {}                         # 좌표 스킬을 마지막으로 쓴 시각
     last = last_dir = goal = home = None
     heal_at = buff_at = seen_at = goal_until = 0
     ignore, failed = {}, {}
@@ -407,7 +413,9 @@ def run(stop, scanner, watcher):
             CAVE_NOW = cave + 1
             if entered != cave:        # 새 굴에 들어옴
                 entered, stopped_at, escape_until = cave, None, 0
-                due = {i: now + sk[2] for i, sk in enumerate(SKILLS) if sk[0] == cave + 1}
+                fired = {}
+                due = {i: now + sk[2] for i, sk in enumerate(SKILLS)
+                       if sk[0] == cave + 1 and (len(sk) < 9 or sk[7] < 0)}
             for i, t in list(due.items()):
                 if now >= t:
                     _, keys, _, every = SKILLS[i][:4]
@@ -433,6 +441,14 @@ def run(stop, scanner, watcher):
                 for k in HEAL_KEYS: tap(k)
                 heal_at = now + HEAL_EVERY
             pos = read_pos(sct)
+            for i, sk in enumerate(SKILLS):       # 좌표에 도착하면 쓰는 스킬
+                if (pos and len(sk) >= 9 and sk[7] >= 0 and sk[0] == cave + 1
+                        and dist(pos, (sk[7], sk[8])) <= 1
+                        and (i not in fired or (sk[3] > 0 and now - fired[i] >= sk[3]))):
+                    release()
+                    wait(sk[2])
+                    cast(sk[1], *sk[4:7])
+                    fired[i] = moved_at = best_at = time.time()
             if resync and pos:
                 resync = False
                 prev = LOOP_TO if cave <= LOOP_FROM else cave - 1
@@ -467,26 +483,26 @@ def run(stop, scanner, watcher):
                 release()
                 time.sleep(0.05); moved_at = best_at = time.time(); continue
 
+            if spot_cave != cave:
+                spots, spot_cave = {}, cave
+            if scanned_at != last_scan:          # 본 아이템은 지나친 뒤에도 기억
+                last_scan = scanned_at
+                for p in items:
+                    spots[p] = [spots.get(p, [0])[0] + 1, now]
+            spots = {p: v for p, v in spots.items() if now - v[1] < ITEM_MEMORY}
             if goal is None:
-                seen = sorted((p for p in items
-                               if ignore.get(p, 0) < now and dist(p, pos) <= ITEM_RANGE),
-                              key=lambda p: dist(p, pos))
-                if not seen:
-                    look_at = None
-                else:                  # 멈춘 뒤 다시 확인한 위치로 감
-                    look_at = look_at or now
-                    if scanned_at < look_at + 0.2:
-                        release()
-                        moved_at = best_at = now
-                        continue
-                    look_at = None
-                    goal, goal_until = seen[0], now + 6 + dist(seen[0], pos)   # 멀수록 오래 시도
+                seen = [p for p, v in spots.items() if v[0] >= 2
+                        and ignore.get(p, 0) < now and dist(p, pos) <= ITEM_RANGE]
+                if seen:
+                    goal = min(seen, key=lambda p: dist(p, pos))
+                    goal_until = now + 6 + dist(goal, pos)     # 멀수록 오래 시도
                     home = home or pos
             if goal and (pos == goal or now > goal_until):
                 release()
                 if pos == goal:
                     tap(PICKUP_KEY)
                 ignore[goal] = now + (600 if pos == goal else 30)   # 못 갔으면 곧 다시 시도
+                spots.pop(goal, None)
                 goal = None
                 continue
             if goal is None and home and (pos == home or now > goal_until + 6):

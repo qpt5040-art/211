@@ -3,6 +3,7 @@ import base64, ctypes, time
 import cv2, numpy as np, mss, pydirectinput
 import dosa_bot as B
 
+LAST = None           # 방금 사냥한 지역 (다음에는 건너뜀)
 MAX_PEOPLE = 0        # 이 인원 이하인 지역만 입장
 MIN_MONSTERS = 3      # 1굴에서 몹이 이 수 이상 보이면 사냥 시작
 REOPEN_KEYS = "right right"   # 마을에서 지역 선택 창을 여는 키
@@ -104,6 +105,7 @@ def wait_for(check, seconds):
 
 def run(stop):
     """몹이 있는 1굴을 찾으면 True"""
+    global LAST
     B.STOP = stop
     tried, misses = set(), 0
     time.sleep(3)
@@ -126,7 +128,9 @@ def run(stop):
                 continue
             misses = 0
             counts = [people(gray, *win, n) for n in range(5)]
-            free = [n for n in range(5) if counts[n] <= MAX_PEOPLE and n not in tried]
+            start = 0 if LAST is None else LAST + 1      # 방금 간 지역 다음부터
+            free = [n for n in ((start + i) % 5 for i in range(5))
+                    if counts[n] <= MAX_PEOPLE and n not in tried and n != LAST]
             if not free:
                 B.STATE = f"0명 지역 없음 {counts}, 10초 뒤 다시 확인"
                 tried.clear()
@@ -148,6 +152,7 @@ def run(stop):
                 break
             if seen >= MIN_MONSTERS:
                 B.STATE = f"{n + 1}지역 몹 {seen}마리, 사냥 시작"
+                LAST = n
                 return True
             B.STATE = f"{n + 1}지역 몹 {seen}마리, 나갑니다"
             press(EXIT_KEYS)
