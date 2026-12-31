@@ -99,7 +99,7 @@ HEADS = [(cv2.imdecode(np.frombuffer(base64.b64decode(d), np.uint8), 1), off) fo
     ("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", (20, 115)),
     ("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", (28, 115)),
 ]]
-HEAD_MATCH = 0.82
+HEAD_MATCH = 0.75
 last_head = None     # 지난번에 찾은 위치 (그 주변부터 찾아서 빠르게)
 
 def find_me(bgr):
@@ -148,10 +148,14 @@ def locate(sct):
     monsters = [((b[0] + b[2]) / 2, b[3] - TILE / 2) for b in detect(bgr).get("monster", [])]
     return me, monsters, gray
 
+# 반투명 지붕 아래에 떨어진 모습 (코드에 내장, items 폴더 그림과 함께 사용)
+ROOF_ITEM = cv2.imdecode(np.frombuffer(base64.b64decode(
+    "iVBORw0KGgoAAAANSUhEUgAAACQAAAAkCAAAAADEa8dEAAADgElEQVQ4ESXBzWtUVxjA4d/7nnPvnbmTTDNJLDVRSxOiNV1McCkKhUrFvSBZSHddl0BXXbT/gF3M39IPkNhVRaiLFGyhUaSIJo3JfORjMnO/zjmdkOeRh4E0oltChGkxMTwhMhRAhHeIRR4G0ohuCRGm9a+HyoN+WAAR3iEW+QpqMd0KIqLWX5XiAV3wgAEHimwYAuQeatiLL0ioCiq3MGMgA4crkQ1DgNwfjWpo/VqUUFYU1d81gXTaOlyJfKcEqOgPDSprcYKvqMqtGLDz1uFLpFMhQsL744wwXosTjKUq/mRidDnJCQHpVIh/XeP64vikzGZsTGQpqjdMjN5lxZIEpFMh/nWN64vjkzKbsTGRpajeMDF6lxVLEpAfA4RduL4Yjl34QAWE4N8w4XfH4TM/RB6xg2lDI6FpOdcnDGBcMHJ0PZfkETuYNjQSmpZzfcIAxgUjR9dzSTrlDqYNjYSmRSBAnzCALGfk6HpWpFPuYNrQSGha5pQD6BMGnDnI6XpWpFPuYNrQSGha5pQD6BMGnDnI6XpWpBO9wrShkdC0zCkH0CcMOHOQ0/WsyPcaYdowGLKcUhPG0AeF3UNE2PfUZYNldA2297jR5FwfWvDiLXMR+55T2WAZXYPtPW40OdeHFrx4y1zEvudUNlhGUkgMU5aJafgdaUDpcIGLhufyjS65gHBhWgke0VbwvyIp1GwYOVk1/jf52i4PCxKZn67jjokbs+PxL7E2IIkPRz5ZDdUT+SE6Hpb1RFY+Sp/3Dz9vTD0Zj21kpmHxwuCP45qGfEq+jXqZS0WvLkTPeidf1tOfiyq1OqV8PD96ehgRyll5EO1bGrm/tlA97RV3k/gnoynasHwyz7MeeH9BHqgxspqF7b2yrtntOM5VN9F7VvKSrSPmcU4eqDGymoXtvbKu2e04zlU30XtW8pKtI+ZxTtYxmE89L/+jptwyLhc2Nb4r5CVbR3YOF8k6BrkCcUSqPM78HdjU+Ba83CVVk+JiWccgVyCOSJXHmb8Dmxrfgpe7pGpSXCz3KdDLkBhSw2bJF/AEvQmv3pMoNaWS+0wUMDtNTUkghwoKcI5egfcg95koYHaampJADhUU4By9Au9B1ksghpWLtGLqyikMCSPIK7aHNDRB1kvARNKskyhXDacwIrwD7+iV9UgTZL1kom4qz8RNyymM8f9wppAZNOF/T5uOwCJzYEgAAAAASUVORK5CYII="), np.uint8), 0)
+
 def find_items(gray):
     part = gray[:int(gray.shape[0] * MAP_H), :int(gray.shape[1] * MAP_W)]
     found = []
-    for t in ITEMS:
+    for t in ITEMS + [ROOF_ITEM]:
         h, w = t.shape
         res = cv2.matchTemplate(part, t, cv2.TM_CCOEFF_NORMED)
         for y, x in zip(*np.where(res >= ITEM_MATCH)):
@@ -171,6 +175,7 @@ def scan(sct):
     return count, [(pos[0] + round((x - mx) / TILE), pos[1] + round((y - my) / TILE))
                    for x, y in find_items(gray)]
 
+END_WAIT = 2.0       # 굴 끝(마지막 좌표 근처)에서 아이템을 확인하며 기다리는 시간 (0 = 끔)
 ITEM_MEMORY = 60     # 한 번 본 아이템 위치를 기억하는 시간(초)
 POS_AFTER = None
 
@@ -370,6 +375,7 @@ def run(stop, scanner, watcher):
     stopped_at, escape_until = None, 0
     spots, spot_cave, last_scan = {}, None, 0   # 기억한 아이템: 좌표 -> [본 횟수, 마지막 시각]
     fired = {}                         # 좌표 스킬을 마지막으로 쓴 시각
+    end_cave, end_until = None, 0      # 굴 끝에서 기다린 굴, 기다림이 끝나는 시각
     last = last_dir = goal = home = None
     heal_at = buff_at = seen_at = goal_until = 0
     ignore, failed = {}, {}
@@ -507,6 +513,17 @@ def run(stop, scanner, watcher):
                 continue
             if goal is None and home and (pos == home or now > goal_until + 6):
                 home = None
+
+            # 다음 굴로 넘어가기 전에 잠깐 서서 바닥을 확인 (보이면 위에서 주우러 감)
+            if (END_WAIT > 0 and ITEM_RANGE > 0 and goal is None and home is None
+                    and point >= len(path) - 4 and dist(pos, path[-1]) <= ARRIVE):
+                if end_cave != cave:
+                    end_cave, end_until = cave, now + END_WAIT
+                if now < end_until:
+                    release()
+                    STATE = f"{cave + 1}굴: 끝에서 아이템 확인 중"
+                    moved_at = best_at = now
+                    continue
 
             target = goal or home or path[point]
             POINT_NOW = point

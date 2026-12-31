@@ -170,6 +170,7 @@ SETTINGS = [("STOP_COUNT", "몹 몇 마리부터 정지", int, 1),
                         ("MOVE_DELAY", "이동 간격(초, 작을수록 빠름)", float, 0.02),
             ("RECHECK_SECONDS", "다음 몹 인식까지(초, 0=바로)", float, 0),
             ("AUTO_START", "1굴 재입장 자동 시작(초, 0=끔)", float, 0),
+            ("END_WAIT", "굴 끝 아이템 확인 대기(초, 0=끔)", float, 0),
             ("MAX_WAIT", "몹 정지 최대(초, 0=끔)", float, 0),
             ("ESCAPE_SECONDS", "그 후 이동 시간(초)", float, 0.5)]
 entries = {}
@@ -236,7 +237,7 @@ def check_keys(text):
                 raise ValueError
             continue
         names = [t.split(":", 1)[1]] if t.startswith(("down:", "up:")) else t.split("+")
-        if any(n not in B.pydirectinput.KEYBOARD_MAPPING or n in ("f8", "f9", "f10", "f12")
+        if any(n not in B.pydirectinput.KEYBOARD_MAPPING or n in ("f8", "f9", "f11", "f12")
                for n in names):
             raise ValueError
     if not text:
@@ -373,7 +374,7 @@ def set_hunt(on):
     if on and ((hunter and hunter.is_alive()) or (worker and worker.is_alive())):
         return status.set("먼저 정지(F12)한 뒤 켜세요")
     hunt_on, hunt_found = on, False
-    hunt_button.config(text=f"빈 지역 찾기: {'ON' if on else 'OFF'} (F10)", bg="#1565c0" if on else "#9e9e9e")
+    hunt_button.config(text=f"빈 지역 찾기: {'ON' if on else 'OFF'} (F11)", bg="#1565c0" if on else "#9e9e9e")
     if on:
         armed = False
         hunt()
@@ -524,14 +525,14 @@ tk.Button(run_row, text="▶ 시작 (F9)", command=start, bg="#2e7d32", fg="whit
           height=2).pack(side="left", fill="x", expand=True)
 tk.Button(run_row, text="■ 정지 (F12)", command=halt, bg="#c62828", fg="white",
           height=2).pack(side="left", fill="x", expand=True)
-hunt_button = tk.Button(root, text="빈 지역 찾기: OFF (F10)", bg="#9e9e9e", fg="white",
+hunt_button = tk.Button(root, text="빈 지역 찾기: OFF (F11)", bg="#9e9e9e", fg="white",
                         command=lambda: set_hunt(not hunt_on))
 hunt_button.pack(fill="x", padx=8, pady=(2, 0))
 tk.Label(root, textvariable=status, wraplength=270, height=3).pack(pady=2)
 
 keyboard.add_hotkey("f8", lambda: root.after(0, add_point))
 keyboard.add_hotkey("f12", lambda: (stop.set(), hunt_stop.set(), root.after(0, halt)))
-keyboard.add_hotkey("f10", lambda: root.after(0, lambda: set_hunt(not hunt_on)))
+keyboard.add_hotkey("f11", lambda: root.after(0, lambda: set_hunt(not hunt_on)))
 keyboard.add_hotkey("f9", lambda: root.after(0, start))
 refresh()
 show_state()
