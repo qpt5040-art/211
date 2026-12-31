@@ -170,10 +170,13 @@ def scan(sct):
     me, monsters, gray = locate(sct)
     mx, my = me or (GAME_BOX["width"] // 2, GAME_BOX["height"] // 2)
     count = sum(max(abs(x - mx), abs(y - my)) <= (MON_RANGE + 0.5) * TILE for x, y in monsters)
-    if pos is None or me is None or pos != POS_AFTER:  # 위치가 불확실하면 건너뜀
-        return count, []
-    return count, [(pos[0] + round((x - mx) / TILE), pos[1] + round((y - my) / TILE))
-                   for x, y in find_items(gray)]
+    if pos is None or me is None:      # 내 위치를 모르면 줍기는 건너뜀
+        return count, [], []
+    tiles = [(pos[0] + round((x - mx) / TILE), pos[1] + round((y - my) / TILE))
+             for x, y in find_items(gray)]
+    if pos != POS_AFTER:               # 걷는 중: 위치는 부정확하지만 "보였다"는 알림
+        return count, [], tiles
+    return count, tiles, []
 
 END_WAIT = 2.0       # 굴 끝(마지막 좌표 근처)에서 아이템을 확인하며 기다리는 시간 (0 = 끔)
 ITEM_MEMORY = 60     # 한 번 본 아이템 위치를 기억하는 시간(초)
@@ -261,7 +264,7 @@ class Scanner(threading.Thread):
         super().__init__(daemon=True)
         self.done = threading.Event()
         self.ready = threading.Event()
-        self.result = (0, [], 0)
+        self.result = (0, [], [], 0)
         self.error = None
 
     def run(self):
@@ -375,6 +378,7 @@ def run(stop, scanner, watcher):
     stopped_at, escape_until = None, 0
     spots, spot_cave, last_scan = {}, None, 0   # 기억한 아이템: 좌표 -> [본 횟수, 마지막 시각]
     fired = {}                         # 좌표 스킬을 마지막으로 쓴 시각
+    look_from, next_look = 0, 0        # 아이템을 언뜻 보고 멈춘 시각
     end_cave, end_until = None, 0      # 굴 끝에서 기다린 굴, 기다림이 끝나는 시각
     last = last_dir = goal = home = None
     heal_at = buff_at = seen_at = goal_until = 0
@@ -390,7 +394,7 @@ def run(stop, scanner, watcher):
             time.sleep(0.01)
             if scanner.error:
                 raise scanner.error
-            count, items, scanned_at = scanner.result
+            count, items, glimpsed, scanned_at = scanner.result
             now = time.time()
             # 검은 화면이 끝나면 다음 굴
             if now - watcher.seen_at < 0.8:
@@ -494,11 +498,23 @@ def run(stop, scanner, watcher):
             if scanned_at != last_scan:          # 본 아이템은 지나친 뒤에도 기억
                 last_scan = scanned_at
                 for p in items:
-                    spots[p] = [spots.get(p, [0])[0] + 1, now]
-            spots = {p: v for p, v in spots.items() if now - v[1] < ITEM_MEMORY}
+                    spots[p] = now
+                new = [p for p in glimpsed if dist(p, pos) <= ITEM_RANGE
+                       and not any(dist(p, q) <= 1 for q in list(spots) + list(ignore) if q == p
+                                   or spots.get(q) or ignore.get(q, 0) >= now)]
+                if new and goal is None and not look_from and now >= next_look:
+                    look_from = now          # 잠깐 서서 정확한 위치를 확인
+            spots = {p: t for p, t in spots.items() if now - t < ITEM_MEMORY}
+            if look_from:
+                if scanned_at < look_from + 0.1 and now - look_from < 2.0:
+                    release()
+                    STATE = f"{cave + 1}굴: 아이템 확인 중"
+                    moved_at = best_at = now
+                    continue
+                look_from, next_look = 0, now + 2.0
             if goal is None:
-                seen = [p for p, v in spots.items() if v[0] >= 2
-                        and ignore.get(p, 0) < now and dist(p, pos) <= ITEM_RANGE]
+                seen = [p for p in spots
+                        if ignore.get(p, 0) < now and dist(p, pos) <= ITEM_RANGE]
                 if seen:
                     goal = min(seen, key=lambda p: dist(p, pos))
                     goal_until = now + 6 + dist(goal, pos)     # 멀수록 오래 시도
@@ -574,7 +590,7 @@ def run(stop, scanner, watcher):
             if moves:
                 key = moves[0]
                 kind = "아이템" if goal else "복귀" if home else f"{point + 1}번 좌표"
-                STATE = f"{cave + 1}굴: 현재 {pos} → {kind} {target}, 키 {key}"
+                STATE = f"{cave + 1}굴: 현재 {pos} → {kind} {target}, 키 {key}, 기억한 아이템 {len(spots)}"
                 run_length = next((i for i, k in enumerate(moves) if k != key), len(moves))
                 if run_length > SLOW_RANGE:
                     hold(key)

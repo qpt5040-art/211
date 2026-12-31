@@ -12,6 +12,7 @@ import mss, keyboard, cv2, numpy as np
 os.chdir(os.path.dirname(os.path.abspath(sys.executable if getattr(sys, "frozen", False) else __file__)))
 import dosa_bot as B
 import dosa_enter as E
+import dosa_revive as R
 SAVE = "route.json"
 data = {"route": [[] for _ in range(10)], "boxes": {}}
 if os.path.exists(SAVE):
@@ -324,6 +325,7 @@ armed, start_at = False, None   # 완료 뒤 자동 시작 대기
 def halt():
     global armed, start_at
     armed, start_at = False, None
+    rev_stop.set()
     stop.set()
     set_hunt(False)
 
@@ -394,6 +396,69 @@ def hunt_step():
             return
     set_hunt(False)
 
+data.setdefault("revive", {})
+use_revive = tk.BooleanVar(value=data["revive"].get("on", False))
+rev_vars = {k: tk.StringVar(value=data["revive"].get(k, d)) for k, _, d in R.FIELDS}
+rev_stop, reviver, rev_ok, dead_count = threading.Event(), None, False, 0
+
+def save_revive():
+    data["revive"] = {k: v.get().strip().lower() for k, v in rev_vars.items()}
+    data["revive"]["on"] = use_revive.get()
+    save()
+
+def start_revive():
+    """사냥을 멈추고 부활 순서 실행"""
+    global reviver, rev_ok
+    if reviver and reviver.is_alive():
+        return
+    try:
+        for k, v in rev_vars.items():
+            text = v.get().strip().lower()
+            if k == "goal":
+                int(text.split()[0]), int(text.split()[1])
+            elif k == "gap":
+                float(text)
+            elif text not in ("f5",):
+                check_keys(text)
+            R.CFG[k] = text
+    except (ValueError, IndexError):
+        return messagebox.showinfo("알림", "부활 설정값을 확인하세요")
+    save_revive()
+    apply_boxes()
+    R.HP_BOX = data["boxes"].get("HP_BOX")
+    stop.set()
+    set_hunt(False)
+    rev_stop.clear()
+    rev_ok = False
+    def work():
+        global rev_ok
+        try:
+            if worker:
+                worker.join(3)
+            rev_ok = R.run(rev_stop)
+        except BaseException as e:
+            B.STATE = f"오류: {e!r}"
+    reviver = threading.Thread(target=work, daemon=True)
+    reviver.start()
+
+def revive_step():
+    """사냥 중 사망 감지, 부활이 끝나면 빈 지역 찾기 켜기"""
+    global dead_count, rev_ok
+    if reviver and reviver.is_alive():
+        return
+    if rev_ok:
+        rev_ok = False
+        return set_hunt(True)
+    if not use_revive.get() or not (hunt_on or (worker and worker.is_alive())):
+        dead_count = 0
+        return
+    R.HP_BOX = data["boxes"].get("HP_BOX")
+    with mss.mss() as sct:
+        dead_count = dead_count + 1 if R.is_dead(sct) else 0
+    if dead_count >= 4:          # 약 1초 넘게 체력바가 비어 있으면
+        dead_count = 0
+        start_revive()
+
 def show_state():
     global armed
     if worker and worker.is_alive() and B.CAVE_NOW and B.CAVE_NOW != cave.get() and B.CAVE_NOW <= 10:
@@ -408,9 +473,10 @@ def show_state():
         refresh()
     if B.STATE:
         status.set(B.STATE)
-        if not (worker and worker.is_alive()) and not (hunter and hunter.is_alive()):
+        if not any(t and t.is_alive() for t in (worker, hunter, reviver)):
             B.STATE = ""
     highlight()
+    revive_step()
     hunt_step()
     auto_start()
     root.after(300, show_state)
@@ -520,6 +586,18 @@ for i, (label, var) in enumerate([("시작할 최소 몹 수", min_monsters), ("
     tk.Label(group, text=label).grid(row=i, column=0, sticky="w")
     tk.Entry(group, textvariable=var, width=18).grid(row=i, column=1, padx=4)
 
+rev_tab = tk.Frame(tabs)
+tabs.add(rev_tab, text="  부활  ")
+tk.Checkbutton(rev_tab, text="사망하면 자동 부활 후 재사냥", variable=use_revive,
+               command=save_revive).pack(pady=4)
+grid = tk.Frame(rev_tab); grid.pack(padx=6)
+for i, (key, label, _) in enumerate(R.FIELDS):
+    tk.Label(grid, text=label).grid(row=i, column=0, sticky="w")
+    tk.Entry(grid, textvariable=rev_vars[key], width=16).grid(row=i, column=1, padx=4, pady=1)
+button(rev_tab, "부활 설정 저장", save_revive)
+button(rev_tab, "체력바 영역 지정", lambda: pick_box("HP_BOX"))
+button(rev_tab, "부활 순서 지금 시험", start_revive)
+
 run_row = tk.Frame(root); run_row.pack(fill="x", padx=8)
 tk.Button(run_row, text="▶ 시작 (F9)", command=start, bg="#2e7d32", fg="white",
           height=2).pack(side="left", fill="x", expand=True)
@@ -531,7 +609,7 @@ hunt_button.pack(fill="x", padx=8, pady=(2, 0))
 tk.Label(root, textvariable=status, wraplength=270, height=3).pack(pady=2)
 
 keyboard.add_hotkey("f8", lambda: root.after(0, add_point))
-keyboard.add_hotkey("f12", lambda: (stop.set(), hunt_stop.set(), root.after(0, halt)))
+keyboard.add_hotkey("f12", lambda: (stop.set(), hunt_stop.set(), rev_stop.set(), root.after(0, halt)))
 keyboard.add_hotkey("f11", lambda: root.after(0, lambda: set_hunt(not hunt_on)))
 keyboard.add_hotkey("f9", lambda: root.after(0, start))
 refresh()
