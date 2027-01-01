@@ -4,6 +4,10 @@ import cv2, numpy as np, mss, pydirectinput
 import dosa_bot as B
 
 LAST = None           # 방금 사냥한 지역 (다음에는 건너뜀)
+REST, REST_SECONDS, AFTER_ON = False, 300.0, 3.0   # 사냥할 곳이 없을 때 휴식
+WRIST_OFF, WRIST_ON = "f6", "f5"
+MAX_REST = 0          # 연속 휴식이 이 횟수를 넘으면 멈춤 (0 = 무제한)
+START_KEYS = ""       # 몹을 확인해 사냥을 시작할 때 바로 누를 키
 MAX_PEOPLE = 0        # 이 인원 이하인 지역만 입장
 MIN_MONSTERS = 3      # 1굴에서 몹이 이 수 이상 보이면 사냥 시작
 REOPEN_KEYS = "right right"   # 마을에서 지역 선택 창을 여는 키
@@ -109,7 +113,7 @@ def run(stop):
     """몹이 있는 1굴을 찾으면 True"""
     global LAST
     B.STOP = stop
-    tried, misses = set(), 0
+    tried, misses, rests = set(), 0, 0
     time.sleep(3)
     with mss.mss() as sct:
         while not B.stopped():
@@ -134,10 +138,26 @@ def run(stop):
             free = [n for n in ((start + i) % 5 for i in range(5))
                     if counts[n] <= MAX_PEOPLE and n not in tried and n != LAST]
             if not free:
-                B.STATE = f"0명 지역 없음 {counts}, 10초 뒤 다시 확인"
                 tried.clear()
                 click(win[0] + 455, win[1] + 772)      # QUIT
-                B.wait(10)
+                if not REST:
+                    B.STATE = f"사냥할 지역 없음 {counts}, 10초 뒤 다시 확인"
+                    B.wait(10)
+                    continue
+                B.cast(WRIST_OFF, 0.3, 0.3)
+                if MAX_REST and rests >= MAX_REST:
+                    B.STATE = f"{rests}번 쉬어도 사냥할 곳이 없어 멈춥니다"
+                    return False
+                rests += 1
+                end = time.time() + REST_SECONDS
+                while time.time() < end and not B.stopped():
+                    B.STATE = f"휴식 중, {int(end - time.time())}초 남음 (F12 취소)"
+                    B.wait(1)
+                if B.stopped():
+                    break
+                B.cast(WRIST_ON, 0.3, 0.3)
+                B.wait(AFTER_ON)
+                LAST = None          # 쉬었으니 모든 지역을 다시 확인
                 continue
             n = free[0]
             B.STATE = f"{n + 1}지역 선택"
@@ -154,6 +174,8 @@ def run(stop):
                 break
             if seen >= MIN_MONSTERS:
                 B.STATE = f"{n + 1}지역 몹 {seen}마리, 사냥 시작"
+                if START_KEYS:
+                    B.cast(START_KEYS, 0.2, 0.3)
                 LAST = n
                 return True
             B.STATE = f"{n + 1}지역 몹 {seen}마리, 나갑니다"

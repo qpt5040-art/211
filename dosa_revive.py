@@ -5,7 +5,8 @@ import dosa_bot as B
 import dosa_enter as E
 
 # 이름, 설명, 기본값 (창의 '부활' 탭에서 바꿈)
-FIELDS = [("wrist", "손목 매크로 켜기/끄기 키", "f5"),
+FIELDS = [("wrist_off", "손목 매크로 끄기 키", "f6"),
+          ("wrist", "손목 매크로 켜기 키", "f5"),
           ("move", "비영사천문 이동", "1 @0.5 1 enter"),
           ("revive", "부활", "f enter"),
           ("party", "동행자 창", "f1"),
@@ -109,7 +110,7 @@ def run(stop):
     B.STOP = stop
     time.sleep(1)
     with mss.mss() as sct:
-        step("wrist", "손목 매크로 끄기")
+        step("wrist_off", "손목 매크로 끄기")
         for _ in range(3):
             step("move", "이동")
             step("revive", "부활하기")

@@ -356,6 +356,17 @@ def hunt():
         return messagebox.showinfo("알림", "model.onnx, model.txt가 필요해요")
     E.MIN_MONSTERS = min_monsters.get()
     E.REOPEN_KEYS = reopen.get().strip().lower()
+    try:
+        keys = [rev_vars[k].get().strip().lower() for k in ("wrist_off", "wrist")]
+        for text in keys + ([start_key.get().strip().lower()] if start_key.get().strip() else []):
+            check_keys(text)
+        E.REST_SECONDS, E.AFTER_ON = float(rest_time.get()), float(after_on.get())
+    except ValueError:
+        return messagebox.showinfo("알림", "휴식 설정값을 확인하세요")
+    E.WRIST_OFF, E.WRIST_ON = keys
+    E.REST, E.START_KEYS = use_rest.get(), start_key.get().strip().lower()
+    E.MAX_REST = int(max_rest.get()) if max_rest.get().strip().isdigit() else 0
+    save_rest()
     E.EXIT_KEYS = leave.get().strip().lower()
     data["hunt2"] = [E.MIN_MONSTERS, E.REOPEN_KEYS, E.EXIT_KEYS]; save()
     hunt_stop.clear()
@@ -404,6 +415,26 @@ rev_stop, reviver, rev_ok, dead_count = threading.Event(), None, False, 0
 def save_revive():
     data["revive"] = {k: v.get().strip().lower() for k, v in rev_vars.items()}
     data["revive"]["on"] = use_revive.get()
+    save()
+
+rest = data.setdefault("rest", {})
+use_rest = tk.BooleanVar(value=rest.get("on", False))
+rest_time = tk.StringVar(value=rest.get("time", "300"))
+after_on = tk.StringVar(value=rest.get("after", "3"))
+start_key = tk.StringVar(value=rest.get("start", ""))
+
+max_rest = tk.StringVar(value=rest.get("max_rest", "0"))
+max_revive = tk.StringVar(value=rest.get("max_revive", "3"))
+revive_count = 0
+
+def reset_counts():
+    """사람이 직접 시작하면 부활 횟수를 다시 셈"""
+    global revive_count
+    revive_count = 0
+
+def save_rest():
+    data["rest"] = {"on": use_rest.get(), "time": rest_time.get(), "after": after_on.get(),
+                    "start": start_key.get(), "max_rest": max_rest.get(), "max_revive": max_revive.get()}
     save()
 
 def start_revive():
@@ -457,7 +488,42 @@ def revive_step():
         dead_count = dead_count + 1 if R.is_dead(sct) else 0
     if dead_count >= 4:          # 약 1초 넘게 체력바가 비어 있으면
         dead_count = 0
+        global revive_count
+        limit = int(max_revive.get()) if max_revive.get().strip().isdigit() else 0
+        if limit and revive_count >= limit:
+            stop.set()
+            set_hunt(False)
+            B.STOP = None
+            B.cast(rev_vars["wrist_off"].get().strip().lower(), 0.3, 0.3)
+            B.STATE = f"부활 {revive_count}번을 넘어 멈춥니다"
+            return
+        revive_count += 1
+        B.STATE = f"사망 감지, 부활 {revive_count}번째"
         start_revive()
+
+def write_log():
+    """중요한 상태 변화를 시간과 함께 log.txt 에 남김"""
+    words = ("지역", "휴식", "쉬어", "부활", "사망", "멈", "완료", "오류", "실패", "못", "종료", "전환")
+    last = ""
+    while True:
+        msg = B.STATE
+        key = "".join(c for c in msg if not c.isdigit()) if "초" in msg else msg
+        if msg and key != last and "현재 (" not in msg and any(w in msg for w in words):
+            last = key
+            try:
+                if os.path.exists("log.txt") and os.path.getsize("log.txt") > 1_000_000:
+                    os.replace("log.txt", "log_old.txt")
+                with open("log.txt", "a", encoding="utf-8") as f:
+                    f.write(f"{time.strftime('%m-%d %H:%M:%S')}  {msg}\n")
+            except OSError:
+                pass
+        time.sleep(0.1)
+
+def open_log():
+    if os.path.exists("log.txt"):
+        os.startfile("log.txt")
+    else:
+        status.set("아직 기록이 없어요")
 
 def show_state():
     global armed
@@ -599,20 +665,37 @@ button(rev_tab, "부활 설정 저장", save_revive)
 button(rev_tab, "체력바 영역 지정", lambda: pick_box("HP_BOX"))
 button(rev_tab, "부활 순서 지금 시험", start_revive)
 
+rest_tab = tk.Frame(tabs)
+tabs.add(rest_tab, text="  휴식  ")
+tk.Checkbutton(rest_tab, text="사냥할 곳이 없으면 쉬었다 다시", variable=use_rest,
+               command=lambda: save_rest()).pack(pady=4)
+grid = tk.Frame(rest_tab); grid.pack(padx=6)
+for i, (label, var) in enumerate([("대기 시간(초)", rest_time), ("손목 끄기 키", rev_vars["wrist_off"]),
+                                  ("손목 켜기 키", rev_vars["wrist"]), ("켠 뒤 탐색까지(초)", after_on),
+                                  ("사냥 시작 때 누를 키", start_key),
+                                  ("최대 연속 휴식 (0=무제한)", max_rest),
+                                  ("최대 부활 (0=무제한)", max_revive)]):
+    tk.Label(grid, text=label).grid(row=i, column=0, sticky="w")
+    tk.Entry(grid, textvariable=var, width=10).grid(row=i, column=1, padx=4, pady=1)
+button(rest_tab, "휴식 설정 저장", lambda: (save_revive(), save_rest()))
+button(rest_tab, "기록 보기", open_log)
+tk.Label(rest_tab, text="바꾼 뒤에는 빈 지역 찾기를 껐다 켜세요", fg="gray").pack()
+
 run_row = tk.Frame(root); run_row.pack(fill="x", padx=8)
-tk.Button(run_row, text="▶ 시작 (F9)", command=lambda: start(3), bg="#2e7d32", fg="white",
+tk.Button(run_row, text="▶ 시작 (F9)", command=lambda: (reset_counts(), start(3)), bg="#2e7d32", fg="white",
           height=2).pack(side="left", fill="x", expand=True)
 tk.Button(run_row, text="■ 정지 (F12)", command=halt, bg="#c62828", fg="white",
           height=2).pack(side="left", fill="x", expand=True)
 hunt_button = tk.Button(root, text="빈 지역 찾기: OFF (F11)", bg="#9e9e9e", fg="white",
-                        command=lambda: set_hunt(not hunt_on))
+                        command=lambda: (reset_counts(), set_hunt(not hunt_on)))
 hunt_button.pack(fill="x", padx=8, pady=(2, 0))
 tk.Label(root, textvariable=status, wraplength=270, height=3).pack(pady=2)
 
 keyboard.add_hotkey("f8", lambda: root.after(0, add_point))
 keyboard.add_hotkey("f12", lambda: (stop.set(), hunt_stop.set(), rev_stop.set(), root.after(0, halt)))
-keyboard.add_hotkey("f11", lambda: root.after(0, lambda: set_hunt(not hunt_on)))
-keyboard.add_hotkey("f9", lambda: root.after(0, start))
+keyboard.add_hotkey("f11", lambda: root.after(0, lambda: (reset_counts(), set_hunt(not hunt_on))))
+keyboard.add_hotkey("f9", lambda: root.after(0, lambda: (reset_counts(), start())))
 refresh()
+threading.Thread(target=write_log, daemon=True).start()
 show_state()
 root.mainloop()
