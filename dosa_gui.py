@@ -481,7 +481,7 @@ def show_state():
     auto_start()
     root.after(300, show_state)
 
-def start():
+def start(delay=0):
     global worker
     if not apply_settings():
         return
@@ -510,7 +510,8 @@ def start():
         start.keys = (B.HEAL_KEYS, B.BUFF_KEYS)
     B.HEAL_KEYS, B.BUFF_KEYS = start.keys if use_heal.get() else ([], [])
     stop.clear()
-    B.STATE = "3초 안에 게임 창을 클릭하세요"
+    B.START_DELAY = delay
+    B.STATE = "3초 안에 게임 창을 클릭하세요" if delay else "시작"
     worker = threading.Thread(target=run_bot, daemon=True)
     worker.start()
 
@@ -599,7 +600,7 @@ button(rev_tab, "체력바 영역 지정", lambda: pick_box("HP_BOX"))
 button(rev_tab, "부활 순서 지금 시험", start_revive)
 
 run_row = tk.Frame(root); run_row.pack(fill="x", padx=8)
-tk.Button(run_row, text="▶ 시작 (F9)", command=start, bg="#2e7d32", fg="white",
+tk.Button(run_row, text="▶ 시작 (F9)", command=lambda: start(3), bg="#2e7d32", fg="white",
           height=2).pack(side="left", fill="x", expand=True)
 tk.Button(run_row, text="■ 정지 (F12)", command=halt, bg="#c62828", fg="white",
           height=2).pack(side="left", fill="x", expand=True)

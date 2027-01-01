@@ -92,6 +92,8 @@ def monsters_seen(sct):
         h, w = bgr.shape[:2]
         found = B.detect(bgr).get("monster", [])
         best = max(best, sum(b[0] < w * B.MAP_W and b[1] < h * B.MAP_H for b in found))
+        if best >= MIN_MONSTERS:   # 충분히 보이면 바로 끝냄
+            break
         B.wait(0.4)
     return best
 
@@ -146,7 +148,7 @@ def run(stop):
             if not wait_for(B.on_first_cave, 15):
                 B.STATE = "1굴 입장을 확인하지 못했어요"
                 continue
-            B.wait(1.5)
+            B.wait(0.3)
             seen = monsters_seen(sct)
             if B.stopped():
                 break
