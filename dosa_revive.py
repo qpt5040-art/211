@@ -5,16 +5,12 @@ import dosa_bot as B
 import dosa_enter as E
 
 # 이름, 설명, 기본값 (창의 '부활' 탭에서 바꿈)
-FIELDS = [("wrist_on", "손목 매크로 켜기 키", "f5"),
-          ("wrist_off", "손목 매크로 끄기 키", "f6"),
-          ("off_count", "끄기 키 반복 횟수", "3"),
+FIELDS = [("wrist", "손목 매크로 켜기/끄기 키", "f5"),
           ("move", "비영사천문 이동", "1 @0.5 1 enter"),
-          ("arrive", "마을 도착 대기(초)", "3"),
           ("revive", "부활", "f enter"),
           ("party", "동행자 창", "f1"),
           ("summon", "선택 후 소환", "enter @0.8 enter"),
           ("close", "창 닫기", "esc"),
-          ("lock", "대상 고정 키", "tab up tab"),
           ("goal", "부활 후 갈 좌표 X Y", "148 73"),
           ("gap", "단계 사이 대기(초)", "1.5")]
 CFG = {k: d for k, _, d in FIELDS}
@@ -27,17 +23,23 @@ TITLE = _png("iVBORw0KGgoAAAANSUhEUgAAAlgAAAAeCAAAAADVkz9YAAAgAElEQVR4AW3BS3cUh6
 WAITING = _png("iVBORw0KGgoAAAANSUhEUgAAADwAAAAeCAAAAABV8yKTAAABDElEQVQ4EaXBQY7jMBDAQPL/j+a25AibieGTq+QFeUFekBdki4sQMkIu8UVGyCJbyEfICLkJGSGLbCEfISPkJmSELLIlR8gIuQkZIYtsyREyQm5CRsgiW3KEjJCbkBGyyJYcISPkJmSELLIlR8gIuQkZIYtsyREyQm5CRsgiW3KEjJCbkBGyyJYcISPkScgiW3LEh/xILiGLbMkRH/IjZAtZZEuOkBHyI2QLWWRLjpAR8iO5hCyyJUfICHkSssiWHCEj5I/kCFlkS46QEfIkZJEtOUJGyJfkv5BFtpCPkBHyJGSRLS5CyAi5BMi3kEW2uAghI+QSyB8hi/wKGSFPQhb5FTJCnoQs8oK88A84X24fTHdMigAAAABJRU5ErkJggg==")     # 상태 글자 "대기"
 
 def is_dead(sct):
-    """체력바에 빨간색이 없고 체력 숫자가 0 한 글자면 사망"""
+    """체력바에 빨간색이 거의 없으면 사망"""
     m = sct.monitors[1]
     box = HP_BOX or {"left": m["left"] + int(m["width"] * 0.881), "top": m["top"] + int(m["height"] * 0.843),
                      "width": int(m["width"] * 0.101), "height": int(m["height"] * 0.020)}
     img = np.array(sct.grab(box))[:, :, :3].astype(int)
     blue, green, red = img[..., 0], img[..., 1], img[..., 2]
-    if ((red > 150) & (green < 110) & (blue < 90)).mean() >= 0.005:
-        return False
-    # 부활 직후처럼 체력이 적으면 빨간 막대가 안 보이므로 숫자 폭도 확인
-    xs = np.nonzero(img.min(axis=2) > 130)[1]
-    return bool(xs.size) and xs.max() - xs.min() < img.shape[1] * 0.06
+    return ((red > 150) & (green < 110) & (blue < 90)).mean() < 0.005
+
+def red_target(sct):
+    """대상 고정(빨간 칸)이 지도에 있는지"""
+    img = np.array(sct.grab(sct.monitors[1]))[:, :, :3].astype(int)
+    h, w = img.shape[:2]
+    part = img[:int(h * B.MAP_H), :int(w * B.MAP_W)]
+    m = (np.abs(part - np.array([85, 85, 255])).max(2) < 30).astype(np.uint8)
+    # 칸의 긴 세로줄 두 개 (화면 안의 빨간 안내선은 화면 끝까지 이어져 제외)
+    n, _, stats, _ = cv2.connectedComponentsWithStats(m)
+    return any(90 < s[3] < 250 and 70 < s[2] < 200 for s in stats[1:n])
 
 def step(name, note):
     B.STATE = f"부활: {note}"
@@ -72,19 +74,15 @@ def summon(sct):
     step("close", "창 닫기")
     return True
 
-def lock_target():
-    """설정한 키를 한 번만 눌러 대상 고정 (자동 재시도/ESC 없음)"""
-    B.STATE = f"부활: 대상 고정 ({CFG['lock']})"
-    B.cast(CFG["lock"], 0.5, 0.08)
-    B.wait(float(CFG["gap"]))
-
-def test_lock(stop):
-    B.STOP = stop
-    B.STATE = "3초 안에 게임 창을 클릭하세요"
-    B.wait(3)
-    if not B.stopped():
-        lock_target()
-        B.STATE = "대상 고정 시험 끝: 빨간 칸 위치를 확인하세요"
+def lock_target(sct):
+    for arrow in ("up", "down", "left", "right"):
+        B.STATE = f"부활: 대상 고정 ({arrow})"
+        B.cast("tab " + arrow + " tab", 0.5, 0.08)
+        B.wait(0.8)
+        if red_target(sct) or B.stopped():
+            return True
+        B.cast("esc")
+    return False
 
 def walk(sct):
     """지정 좌표까지 한 칸씩 이동"""
@@ -111,24 +109,30 @@ def run(stop):
     B.STOP = stop
     time.sleep(1)
     with mss.mss() as sct:
-        B.STATE = "부활: 손목 매크로 끄기"
-        B.cast(CFG["wrist_off"], 0.3, 0.12, int(CFG["off_count"]))
-        B.wait(float(CFG["gap"]))
-        step("move", "이동")          # 이동은 한 번만
-        B.wait(float(CFG["arrive"]))
-        step("revive", "부활하기")     # 한 번만. 부활 직후엔 체력이 적어 체력바로 확인하지 않음
-        B.wait(2)
-        if B.stopped():
+        step("wrist", "손목 매크로 끄기")
+        for _ in range(3):
+            step("move", "이동")
+            step("revive", "부활하기")
+            if not is_dead(sct) or B.stopped():
+                break
+        if B.stopped() or is_dead(sct):
+            B.STATE = "부활에 실패해서 멈춥니다"
             return False
         for _ in range(4):
             if summon(sct) or B.stopped():
                 break
             B.STATE = "부활: 소환 다시 시도 대기"
             B.wait(10)
-        lock_target()
+        for _ in range(3):
+            if lock_target(sct):
+                break
+            B.wait(8)
+        else:
+            B.STATE = "부활: 대상 고정에 실패해서 멈춥니다"
+            return False
         if B.stopped():
             return False
-        step("wrist_on", "손목 매크로 켜기")
+        step("wrist", "손목 매크로 켜기")
         if not walk(sct):
             B.STATE = "부활: 좌표까지 못 가서 멈춥니다"
             return False
